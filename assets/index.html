@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tavern Phone</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-call" viewBox="0 0 24 24"><path d="M6.6 10.8a15 15 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1z"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20z"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.5 7.5 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.5 7.5 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 2l-2 1.6 2 3.4 2.4-1c.5.4 1.1.75 1.7 1l.4 2.5h4l.3-2.5a7.5 7.5 0 0 0 1.7-1l2.4 1 2-3.4zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11z"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M3 20.5 21 12 3 3.5V10l12 2-12 2z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M4 9v6h4l5 5V4L8 9zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></symbol>
+  <symbol id="i-keys" viewBox="0 0 24 24"><path d="M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm1 3v2h2V8zm4 0v2h2V8zm4 0v2h2V8zm4 0v2h2V8zM5 11.5v2h2v-2zm4 0v2h2v-2zm4 0v2h2v-2zm4 0v2h2v-2zM8 15v2h8v-2z"/></symbol>
+</svg>
+
+<main id="people" class="screen">
+  <header>
+    <h1>Tavern Phone</h1>
+    <button id="openSettings" class="icon" aria-label="Settings"><svg><use href="#i-gear"/></svg></button>
+  </header>
+  <p id="link" class="link" role="status"></p>
+  <p id="update" class="link" role="status"></p>
+  <input id="find" type="search" placeholder="Find a character" autocomplete="off" hidden>
+  <ul id="list"></ul>
+</main>
+
+<main id="chat" class="screen" hidden>
+  <header>
+    <button id="chatBack" class="icon" aria-label="Back"><svg><use href="#i-back"/></svg></button>
+    <img id="chatFace" class="face small" alt="">
+    <h2 id="chatName"></h2>
+    <button id="chatCall" class="icon call" aria-label="Call"><svg><use href="#i-call"/></svg></button>
+    <button id="chatMore" class="icon" aria-label="More"><svg><use href="#i-more"/></svg></button>
+  </header>
+  <div id="messages"></div>
+  <p id="chatNote" class="note" role="status" hidden></p>
+  <form id="composer">
+    <textarea id="box" rows="1" placeholder="Message" enterkeyhint="send"></textarea>
+    <button type="button" id="talk" class="icon" aria-label="Speak a message"><svg><use href="#i-mic"/></svg></button>
+    <button type="submit" id="send" class="icon go" aria-label="Send"><svg><use href="#i-send"/></svg></button>
+  </form>
+</main>
+
+<main id="calling" class="screen" hidden>
+  <div class="who">
+    <div id="halo"><img id="callFace" class="face" alt=""></div>
+    <h2 id="callName"></h2>
+    <p id="callState" role="status"></p>
+  </div>
+  <div class="captions">
+    <p id="callMine"></p>
+    <p id="callCaption"></p>
+    <p id="callProblem"></p>
+  </div>
+  <form id="callType" hidden><input id="callBox" placeholder="Type to them" autocomplete="off" enterkeyhint="send"></form>
+  <div class="controls">
+    <button id="callMute"><span><svg><use href="#i-mic"/></svg></span>Mute</button>
+    <button id="callRoute"><span><svg><use href="#i-speaker"/></svg></span><b id="routeName">Speaker</b></button>
+    <button id="callKeys"><span><svg><use href="#i-keys"/></svg></span>Type</button>
+  </div>
+  <button id="hangUp" aria-label="Hang up"><svg><use href="#i-call"/></svg></button>
+</main>
+
+<main id="settings" class="screen" hidden>
+  <header>
+    <button id="settingsBack" class="icon" aria-label="Back"><svg><use href="#i-back"/></svg></button>
+    <h2>Settings</h2>
+  </header>
+  <div class="form">
+    <label>SillyTavern address
+      <input id="sStavern" type="url" inputmode="url" placeholder="https://pc.your-tailnet.ts.net" autocapitalize="off">
+      <small>The same address you open in your browser.</small></label>
+    <label>Voice Bridge address
+      <input id="sVoice" type="url" inputmode="url" placeholder="https://laptop.your-tailnet.ts.net:8443/v1" autocapitalize="off">
+      <small>Shown in the Voice Bridge window on your laptop. Only needed for the mic and calls.</small></label>
+    <button id="check" class="wide">Save and check</button>
+    <p id="checkResult" role="status"></p>
+    <label>Usual voice <select id="sDefault"></select></label>
+    <label>Speaking speed <output id="oSpeed"></output><input id="sSpeed" type="range" min="0.7" max="1.4" step="0.05"></label>
+    <label>Mic sensitivity <output id="oSens"></output><input id="sSens" type="range" min="0" max="100" step="5">
+      <small>Lower it if background noise interrupts them. Raise it if they don't hear you.</small></label>
+    <label>Pause before they answer <output id="oPause"></output><input id="sPause" type="range" min="400" max="2000" step="100">
+      <small>Raise it if they jump in while you're still thinking.</small></label>
+    <label class="tick"><input id="sHello" type="checkbox"> They say hello when they pick up</label>
+    <details><summary>SillyTavern asks for a username and password</summary>
+      <label>Username <input id="sUser" autocapitalize="off" autocomplete="off"></label>
+      <label>Password <input id="sPass" type="password" autocomplete="off"></label></details>
+    <button id="showTavern" class="wide plain">Open the full SillyTavern</button>
+    <button id="checkUpdate" class="wide plain">Check for updates</button>
+    <p id="updateResult" class="note" role="status"></p>
+  </div>
+</main>
+
+<dialog id="sheet"><h3 id="sheetTitle"></h3><div id="sheetItems"></div></dialog>
+
+<script src="speech.js"></script>
+<script src="call.js"></script>
+<script src="update.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

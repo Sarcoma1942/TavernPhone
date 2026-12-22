@@ -1,0 +1,24 @@
+name: Publish release
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['release/**']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish the signed APK in release/ under the version in AndroidManifest.xml
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/.*versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml)
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "Version $version is already published"
+            exit 0
+          fi
+          gh release create "v$version" "release/TavernPhone-$version.apk" --target "$GITHUB_SHA" \
+            --title "Tavern Phone $version" --notes-file release/notes.md

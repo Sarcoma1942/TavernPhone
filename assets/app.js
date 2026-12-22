@@ -1,0 +1,729 @@
+// The phone screens: character list, chat, call and settings.
+(function () {
+    'use strict';
+    const { toBase64, fromBase64, Ear, isNoise } = window.Speech;
+    const $ = (id) => document.getElementById(id);
+    const native = window.Native;
+
+    // ---- settings -------------------------------------------------------------
+
+    const DEFAULTS = {
+        tavern: '', voice: '', user: '', pass: '', defaultVoice: 'af_heart', speed: 1,
+        sensitivity: 60, pauseMs: 700, hello: true, voices: {}, voiceList: [],
+    };
+    const Settings = window.Settings = {
+        value: Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('settings') || '{}')),
+        get() { return this.value; },
+        save(change) {
+            Object.assign(this.value, change);
+            localStorage.setItem('settings', JSON.stringify(this.value));
+        },
+    };
+
+    // ---- the phone itself (Android side) ---------------------------------------
+
+    const requests = new Map();
+    let requestId = 1;
+
+    window.Phone = {
+        /** Requests go through Android so browser cross-site rules don't get in the way. */
+        http(method, url, type, body) {
+            return new Promise((resolve, reject) => {
+                const id = requestId++;
+                requests.set(id, { resolve, reject });
+                native.http(id, method, url, type, body);
+            });
+        },
+        play: (id, pcm) => native.play(id, pcm),
+        pause: () => native.pause(),
+        resume: () => native.resume(),
+        flush: () => native.flush(),
+        duck: (on) => native.duck(on),
+    };
+
+    const Engine = window.Engine = {
+        ready: false,
+        ask(op, args) {
+            return new Promise((resolve, reject) => {
+                if (!this.ready) return reject(new Error('SillyTavern isn\'t connected yet.'));
+                const id = 'e' + requestId++;
+                requests.set(id, { resolve, reject });
+                native.engine(JSON.stringify({ id, op, args }));
+            });
+        },
+        /** SillyTavern reloaded or went away: nothing still waiting will be answered. */
+        drop(why) {
+            this.ready = false;
+            for (const [id, r] of requests) {
+                if (String(id).startsWith('e')) {
+                    requests.delete(id);
+                    r.reject(new Error(why));
+                }
+            }
+        },
+    };
+
+    function settle(id, ok, error) {
+        const r = requests.get(id);
+        if (!r) return;
+        requests.delete(id);
+        if (error) r.reject(new Error(error));
+        else r.resolve(ok);
+    }
+
+    // ---- moving between screens --------------------------------------------------
+
+    let screen = 'people';
+    function show(name) {
+        screen = name;
+        for (const s of ['people', 'chat', 'calling', 'settings']) $(s).hidden = s !== name;
+        if ($('sheet').open) $('sheet').close();
+    }
+
+    function sheet(title, items) {
+        $('sheetTitle').textContent = title;
+        $('sheetItems').replaceChildren(...items.map((item) => {
+            const b = document.createElement('button');
+            b.textContent = item.label;
+            b.classList.toggle('on', !!item.on);
+            b.onclick = () => { $('sheet').close(); item.go(); };
+            return b;
+        }));
+        $('sheet').showModal();
+    }
+    $('sheet').onclick = (e) => { if (e.target === $('sheet')) $('sheet').close(); };
+
+    // ---- link to SillyTavern -------------------------------------------------------
+
+    let slowTimer = 0;
+
+    function linkNote(text, bad, buttonText, go) {
+        const p = $('link');
+        p.textContent = text;
+        p.classList.toggle('bad', !!bad);
+        if (buttonText) {
+            const b = document.createElement('button');
+            b.textContent = buttonText;
+            b.onclick = go;
+            p.append(b);
+        }
+    }
+
+    function connect() {
+        const s = Settings.get();
+        Engine.drop('SillyTavern is reconnecting.');
+        clearTimeout(slowTimer);
+        if (!s.tavern) {
+            linkNote('Tell the app where your SillyTavern lives to get started.', false, 'Open settings', openSettings);
+            return;
+        }
+        linkNote('Connecting to SillyTavern…');
+        native.load(s.tavern, s.user, s.pass);
+        slowTimer = setTimeout(() => {
+            if (!Engine.ready) linkNote('SillyTavern is taking a while. Is Tailscale on?', true, 'Try again', connect);
+        }, 25000);
+    }
+
+    let pageProblem = '';
+    function engineSays(m) {
+        if (m.id) return settle(m.id, m.ok, m.error);
+        switch (m.ev) {
+            case 'ready':
+                clearTimeout(slowTimer);
+                Engine.ready = true;
+                linkNote('');
+                loadPeople(false);
+                if (person && screen === 'chat') openChat(person);
+                break;
+            case 'loading':
+                pageProblem = '';
+                Engine.drop('SillyTavern is reloading.');
+                break;
+            case 'pageerror':
+                clearTimeout(slowTimer);
+                pageProblem = m.text;
+                Engine.drop(m.text);
+                call?.fail(new Error('Lost the connection to SillyTavern.'));
+                linkNote('Can\'t reach SillyTavern: ' + m.text, true, 'Try again', connect);
+                break;
+            case 'notready':
+                linkNote('SillyTavern needs you to sign in or press something first.', true, 'Show SillyTavern', () => native.showTavern(true));
+                break;
+            case 'waking': case 'token': case 'done': case 'failed':
+                if (call) call.engine(m);
+                else chatSays(m);
+                break;
+            case 'toast':
+                if (!call && m.kind === 'error' && screen === 'chat') note(m.text);
+                break;
+        }
+    }
+
+    // ---- character list ---------------------------------------------------------------
+
+    let people = [];
+    const faces = new Map();
+
+    async function face(img, avatar) {
+        img.dataset.avatar = avatar;
+        const known = faces.get(avatar);
+        if (known) { img.src = known; return; }
+        img.removeAttribute('src');
+        try {
+            const { url } = await Engine.ask('picture', { avatar });
+            if (!url.startsWith('data:image/')) return;
+            faces.set(avatar, url);
+            if (img.dataset.avatar === avatar) img.src = url;
+        } catch { /* a blank circle is fine */ }
+    }
+
+    const watcher = new IntersectionObserver((seen) => {
+        for (const e of seen) {
+            if (!e.isIntersecting) continue;
+            watcher.unobserve(e.target);
+            face(e.target, e.target.dataset.avatar);
+        }
+    });
+
+    function ago(ms) {
+        if (!ms) return 'No chats yet';
+        const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 864e5);
+        if (days <= 0) return 'Last chat today, ' + new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        if (days === 1) return 'Last chat yesterday';
+        return 'Last chat ' + new Date(ms).toLocaleDateString([], { day: 'numeric', month: 'short', year: days > 300 ? 'numeric' : undefined });
+    }
+
+    async function loadPeople(refresh) {
+        try {
+            people = (await Engine.ask('characters', { refresh })).characters;
+            people.sort((a, b) => (b.fav - a.fav) || (b.last - a.last) || a.name.localeCompare(b.name));
+            drawPeople();
+        } catch (e) {
+            if (Engine.ready) linkNote(e.message, true, 'Try again', () => loadPeople(true));
+        }
+    }
+
+    function drawPeople() {
+        const q = $('find').value.trim().toLowerCase();
+        $('find').hidden = people.length < 8 && !q;
+        $('list').replaceChildren(...people.filter((p) => p.name.toLowerCase().includes(q)).map((p) => {
+            const li = document.createElement('li');
+            const open = document.createElement('button');
+            open.className = 'person';
+            const img = document.createElement('img');
+            img.className = 'face';
+            img.alt = '';
+            img.dataset.avatar = p.avatar;
+            const text = document.createElement('span');
+            const name = document.createElement('b');
+            name.textContent = (p.fav ? '★ ' : '') + p.name;
+            const when = document.createElement('small');
+            when.textContent = ago(p.last);
+            text.append(name, when);
+            open.append(img, text);
+            open.onclick = () => openChat(p);
+            const ring = document.createElement('button');
+            ring.className = 'icon call';
+            ring.setAttribute('aria-label', 'Call ' + p.name);
+            ring.innerHTML = '<svg><use href="#i-call"/></svg>';
+            ring.onclick = () => startCall(p);
+            li.append(open, ring);
+            watcher.observe(img);
+            return li;
+        }));
+        if (Engine.ready && !people.length) linkNote('SillyTavern doesn\'t have any characters yet.');
+    }
+    $('find').oninput = drawPeople;
+
+    // ---- chat ---------------------------------------------------------------------------
+
+    let person = null;
+    let writing = null;   // {tag, el, started}
+
+    /** Shows *actions* in italics. Everything is added as text, never as HTML. */
+    function fill(el, text) {
+        const clean = text.replace(/<(think|thinking|reasoning)>[\s\S]*?(<\/\1>|$)/gi, '').trim();
+        el.replaceChildren(...clean.split(/(\*[^*\n]+\*)/).filter(Boolean).map((part) => {
+            if (!/^\*[^*\n]+\*$/.test(part)) return document.createTextNode(part.replace(/\*\*/g, ''));
+            const em = document.createElement('em');
+            em.textContent = part.slice(1, -1);
+            return em;
+        }));
+    }
+
+    function bubble(text, mine) {
+        const el = document.createElement('div');
+        el.className = 'msg' + (mine ? ' me' : '');
+        fill(el, text);
+        $('messages').append(el);
+        return el;
+    }
+
+    const toEnd = () => { $('messages').scrollTop = $('messages').scrollHeight; };
+
+    function note(text) {
+        $('chatNote').textContent = text || '';
+        $('chatNote').hidden = !text;
+    }
+
+    function drawChat(c) {
+        $('messages').replaceChildren();
+        for (const m of c.messages) bubble(m.text, m.user);
+        toEnd();
+    }
+
+    async function openChat(p) {
+        const same = person?.avatar === p.avatar && screen === 'chat';
+        person = p;
+        setWriting(null);
+        $('chatName').textContent = p.name;
+        face($('chatFace'), p.avatar);
+        if (!same) $('messages').replaceChildren();
+        show('chat');
+        note('Opening chat…');
+        try {
+            const c = await Engine.ask('open', { avatar: p.avatar });
+            if (person !== p) return;
+            drawChat(c);
+            note('');
+        } catch (e) {
+            if (person === p) note(e.message);
+        }
+    }
+
+    function setWriting(w) {
+        writing = w;
+        $('send').innerHTML = `<svg><use href="#i-${w ? 'stop' : 'send'}"/></svg>`;
+        $('send').setAttribute('aria-label', w ? 'Stop' : 'Send');
+    }
+
+    function expectReply(op, args, sent) {
+        const w = { sent, tag: 't' + requestId++, el: bubble('', false) };
+        w.el.classList.add('busy');
+        setWriting(w);
+        toEnd();
+        setTimeout(() => { if (writing === w && !w.got && $('chatNote').hidden) note('Waking up the model. The first reply can take a minute.'); }, 8000);
+        Engine.ask(op, { ...args, tag: w.tag }).catch((e) => chatSays({ ev: 'failed', tag: w.tag, unsent: true, error: e.message }));
+    }
+
+    const minutes = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+
+    function chatSays(m) {
+        const w = writing;
+        if (m.ev === 'waking') {
+            if (w && m.seconds > 3) note('Waking up the model… ' + minutes(m.seconds));
+            return;
+        }
+        if (!w || m.tag !== w.tag) return;
+        const atEnd = $('messages').scrollHeight - $('messages').scrollTop - $('messages').clientHeight < 80;
+        if (m.ev === 'failed') {
+            w.el.remove();
+            setWriting(null);
+            note(m.error);
+            if (m.unsent && w.sent) {      // it never reached the chat, so hand the words back
+                w.sent.el.remove();
+                if (!$('box').value) { $('box').value = w.sent.text; grow(); }
+            }
+            return;
+        }
+        if (!w.got) { w.got = true; note(''); }
+        fill(w.el, m.text);
+        if (m.ev === 'done') {
+            w.el.classList.remove('busy');
+            setWriting(null);
+        }
+        if (atEnd) toEnd();
+    }
+
+    function sendMessage(text) {
+        if (!text || writing) return;
+        if (!Engine.ready) return note('Still connecting to SillyTavern.');
+        note('');
+        const el = bubble(text, true);
+        expectReply('send', { text }, { text, el });
+    }
+
+    $('composer').onsubmit = (e) => {
+        e.preventDefault();
+        if (writing) return void Engine.ask('stop').catch(() => {});
+        const text = $('box').value.trim();
+        if (!text || !Engine.ready) return sendMessage(text);
+        $('box').value = '';
+        grow();
+        sendMessage(text);
+    };
+    const grow = () => { $('box').style.height = 'auto'; $('box').style.height = $('box').scrollHeight + 'px'; };
+    $('box').oninput = grow;
+    $('box').onkeydown = (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('composer').requestSubmit(); }
+    };
+    new ResizeObserver(toEnd).observe($('messages'));
+
+    function leaveChat() {
+        stopTalking();
+        if (writing) Engine.ask('stop').catch(() => {});
+        setWriting(null);
+        person = null;
+        show('people');
+        if (Engine.ready) loadPeople(true);
+    }
+    $('chatBack').onclick = leaveChat;
+    $('chatCall').onclick = () => startCall(person);
+
+    $('chatMore').onclick = () => {
+        const p = person;
+        sheet(p.name, [
+            { label: 'Try the last reply again', go() {
+                const all = [...document.querySelectorAll('.msg')];
+                if (writing || all.length < 2) return;
+                if (!all[all.length - 1].classList.contains('me')) all[all.length - 1].remove();
+                note('');
+                expectReply('again', {});
+            } },
+            { label: 'Choose their voice', go: () => chooseVoice(p) },
+            { label: 'Start a new chat', async go() {
+                note('Starting a new chat…');
+                setWriting(null);
+                try { drawChat(await Engine.ask('newChat')); note(''); } catch (e) { note(e.message); }
+            } },
+            { label: 'Open in the full SillyTavern', go: () => native.showTavern(true) },
+        ]);
+    };
+
+    // ---- voices ----------------------------------------------------------------------------
+
+    async function voiceList() {
+        try {
+            Settings.save({ voiceList: await window.Voice.voices() });
+        } catch (e) {
+            if (!Settings.get().voiceList.length) throw e;
+        }
+        return Settings.get().voiceList;
+    }
+
+    const voiceOf = (p) => Settings.get().voices[p.avatar] || Settings.get().defaultVoice;
+
+    async function sample(voice, text) {
+        const pcm = await window.Voice.say(text, voice, Settings.get().speed);
+        native.flush();
+        native.play(-1, toBase64(new Uint8Array(pcm.buffer)));
+    }
+
+    async function chooseVoice(p) {
+        note('Getting voices…');
+        try {
+            const list = await voiceList();
+            note('');
+            sheet('Voice for ' + p.name, list.map((v) => ({
+                label: v.name, on: v.voice_id === voiceOf(p),
+                go() {
+                    Settings.save({ voices: { ...Settings.get().voices, [p.avatar]: v.voice_id } });
+                    note(p.name + ' now sounds like ' + v.name + '.');
+                    sample(v.voice_id, 'Hi, it\'s ' + p.name + '. Is this voice alright?').catch((e) => note(e.message));
+                },
+            })));
+        } catch (e) {
+            note(voiceTrouble(e));
+        }
+    }
+
+    const voiceTrouble = (e) => (Settings.get().voice
+        ? 'Can\'t reach Voice Bridge on your laptop: ' + e.message
+        : 'Add your Voice Bridge address in Settings to use the mic and calls.');
+
+    // ---- speaking a message ------------------------------------------------------------------
+
+    let talking = null;   // Ear while recording one message
+    let afterMic = null;  // what to do once Android has allowed the microphone
+
+    function withMic(go) {
+        if (!Settings.get().voice) return note(voiceTrouble());
+        afterMic = go;
+        native.askMic();
+    }
+
+    function stopTalking() {
+        if (!talking) return;
+        clearTimeout(talking.timer);
+        talking = null;
+        native.stopAudio();
+        $('talk').classList.remove('on');
+    }
+
+    $('talk').onclick = () => {
+        if (talking) { stopTalking(); note(''); return; }
+        withMic(() => {
+            const s = Settings.get();
+            talking = new Ear({ sensitivity: s.sensitivity, pauseMs: Math.max(1100, s.pauseMs) });
+            talking.timer = setTimeout(() => { if (talking && !talking.talking) { stopTalking(); note('Didn\'t hear anything.'); } }, 9000);
+            native.startAudio('');
+            $('talk').classList.add('on');
+            note('Listening…');
+        });
+    };
+
+    async function spokenMessage(pcm, ms) {
+        stopTalking();
+        note('Writing that down…');
+        try {
+            const text = await window.Voice.hear(pcm, person ? [person.name] : []);
+            note('');
+            if (isNoise(text, ms)) return note('Didn\'t catch that. Try again?');
+            if (writing) { $('box').value = text; grow(); } else sendMessage(text);
+        } catch (e) {
+            note(voiceTrouble(e));
+        }
+    }
+
+    // ---- calls ----------------------------------------------------------------------------------
+
+    let call = null;
+    let clock = 0;
+
+    async function startCall(p) {
+        if (call || !p) return;
+        if (screen !== 'chat' || person !== p) await openChat(p);
+        if (person !== p || !Engine.ready) return;
+        stopTalking();
+        withMic(() => {
+            if (call) return;
+            if (writing) setWriting(null);
+            face($('callFace'), p.avatar);
+            $('callName').textContent = p.name;
+            $('callType').hidden = true;
+            $('callKeys').classList.remove('on');
+            show('calling');
+            native.startAudio(p.name);
+            call = new window.Call({
+                name: p.name, avatar: p.avatar, voice: voiceOf(p),
+                onChange: drawCall,
+                onEnd: (problem) => {
+                    native.stopAudio();
+                    clearInterval(clock);
+                    call = null;
+                    show('chat');
+                    note(problem ? 'Call ended: ' + problem : '');
+                },
+                onTidy: async () => {
+                    if (call || writing || person !== p) return;
+                    try { drawChat(await Engine.ask('read')); } catch { /* shown next time */ }
+                },
+            });
+            call.onLevel = (v) => { if (call?.phase !== 'speaking') $('halo').style.setProperty('--level', v.toFixed(2)); };
+            clock = setInterval(() => call && drawCall(call), 1000);
+            call.start();
+        });
+    }
+
+    function drawCall(c) {
+        const secs = c.startedAt ? Math.floor((Date.now() - c.startedAt) / 1000) : 0;
+        const time = c.startedAt ? Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0') : '';
+        const state = {
+            ringing: c.waking > 3 ? 'Waking up their model… ' + minutes(c.waking) : 'Ringing…', listening: 'Listening', thinking: 'Thinking', speaking: 'Talking', interrupted: 'Listening',
+        }[c.phase];
+        $('callState').textContent = c.muted && c.phase !== 'speaking' && !c.ringing ? time + '  Muted' : (time ? time + '  ' : '') + state;
+        $('callMine').textContent = c.mine ? 'You: ' + c.mine : '';
+        $('callCaption').textContent = c.caption;
+        $('callProblem').textContent = c.problem;
+        $('callMute').classList.toggle('on', c.muted);
+        if (c.phase === 'speaking') $('halo').style.setProperty('--level', '0.5');
+        else if (c.phase !== 'listening') $('halo').style.setProperty('--level', '0');
+    }
+
+    $('hangUp').onclick = () => call?.end();
+    $('callMute').onclick = () => call?.mute(!call.muted);
+    $('callKeys').onclick = () => {
+        const f = $('callType');
+        f.hidden = !f.hidden;
+        $('callKeys').classList.toggle('on', !f.hidden);
+        if (!f.hidden) $('callBox').focus();
+    };
+    $('callType').onsubmit = (e) => {
+        e.preventDefault();
+        const text = $('callBox').value.trim();
+        if (text && call && !call.ringing) { $('callBox').value = ''; call.type(text); }
+    };
+
+    let routes = [];
+    function drawRoute(ev) {
+        routes = ev.routes;
+        $('routeName').textContent = routes.find((r) => r.id === ev.current)?.name || 'Sound';
+        $('callRoute').dataset.current = ev.current;
+    }
+    $('callRoute').onclick = () => {
+        const now = Number($('callRoute').dataset.current);
+        if (routes.length < 2) return;
+        if (routes.length === 2) return native.setRoute(routes.find((r) => r.id !== now).id);
+        sheet('Play the call through', routes.map((r) => ({ label: r.name, on: r.id === now, go: () => native.setRoute(r.id) })));
+    };
+
+    // ---- settings screen ----------------------------------------------------------------------------
+
+    let cameFrom = 'people';
+
+    function openSettings() {
+        const s = Settings.get();
+        cameFrom = 'people';
+        $('sStavern').value = s.tavern;
+        $('sVoice').value = s.voice;
+        $('sUser').value = s.user;
+        $('sPass').value = s.pass;
+        $('sSpeed').value = s.speed;
+        $('sSens').value = s.sensitivity;
+        $('sPause').value = s.pauseMs;
+        $('sHello').checked = s.hello;
+        $('checkResult').textContent = '';
+        window.Update.opened();
+        drawVoiceChoices();
+        drawNumbers();
+        show('settings');
+    }
+
+    function drawVoiceChoices() {
+        const s = Settings.get();
+        const list = s.voiceList.length ? s.voiceList : [{ voice_id: s.defaultVoice, name: s.defaultVoice }];
+        $('sDefault').replaceChildren(...list.map((v) => new Option(v.name, v.voice_id, false, v.voice_id === s.defaultVoice)));
+    }
+
+    function drawNumbers() {
+        $('oSpeed').textContent = Number($('sSpeed').value).toFixed(2) + '×';
+        $('oSens').textContent = $('sSens').value;
+        $('oPause').textContent = (Number($('sPause').value) / 1000).toFixed(1) + ' s';
+    }
+
+    const address = (v) => {
+        const t = v.trim().replace(/\/+$/, '');
+        return !t || /^https?:\/\//i.test(t) ? t : (/^[\d.]+(:\d+)?$/.test(t) ? 'http://' : 'https://') + t;
+    };
+
+    /** @returns {boolean} true when SillyTavern has to be loaded again */
+    function keepSettings() {
+        const old = { ...Settings.get() };
+        Settings.save({
+            tavern: address($('sStavern').value), voice: address($('sVoice').value),
+            user: $('sUser').value, pass: $('sPass').value,
+            speed: Number($('sSpeed').value), sensitivity: Number($('sSens').value),
+            pauseMs: Number($('sPause').value), hello: $('sHello').checked,
+            defaultVoice: $('sDefault').value || old.defaultVoice,
+        });
+        const s = Settings.get();
+        return s.tavern !== old.tavern || s.user !== old.user || s.pass !== old.pass;
+    }
+
+    for (const id of ['sSpeed', 'sSens', 'sPause']) $(id).oninput = drawNumbers;
+    $('openSettings').onclick = openSettings;
+    $('settingsBack').onclick = leaveSettings;
+    function leaveSettings() {
+        const reload = keepSettings();
+        show(cameFrom);
+        if (reload || !Engine.ready) connect();
+    }
+
+    $('check').onclick = async () => {
+        const reload = keepSettings();
+        const s = Settings.get();
+        $('sStavern').value = s.tavern;
+        $('sVoice').value = s.voice;
+        const say = (t) => { $('checkResult').textContent = t; };
+        let tavern = 'SillyTavern: add its address first.';
+        if (s.tavern) {
+            say('Checking SillyTavern…');
+            if (reload || !Engine.ready) connect();
+            for (let i = 0; i < 120 && !Engine.ready && !pageProblem; i++) await new Promise((r) => setTimeout(r, 250));
+            tavern = Engine.ready ? 'SillyTavern: connected ✓' : 'SillyTavern: ' + (pageProblem || 'no answer. Is Tailscale on?');
+        }
+        let voice = 'Voice Bridge: add its address to use calls.';
+        if (s.voice) {
+            say(tavern + '\nChecking Voice Bridge…');
+            try {
+                const list = await window.Voice.voices();
+                Settings.save({ voiceList: list });
+                drawVoiceChoices();
+                voice = `Voice Bridge: connected ✓ (${list.length} voices)`;
+            } catch (e) {
+                voice = 'Voice Bridge: ' + e.message;
+            }
+        }
+        if (!Engine.ready) return say(tavern + '\n' + voice);
+        say(tavern + '\n' + voice + '\nModel: checking. This can take a few minutes if it has to load…');
+        let model = 'Model: connected ✓';
+        try { await Engine.ask('connect'); } catch (e) { model = 'Model: ' + e.message; }
+        say(tavern + '\n' + voice + '\n' + model);
+    };
+    $('sDefault').onchange = () => {
+        keepSettings();
+        sample($('sDefault').value, 'Hello! This is how I sound.').catch(() => {});
+    };
+    $('showTavern').onclick = () => { if (keepSettings()) connect(); native.showTavern(true); };
+
+    // ---- messages from Android -------------------------------------------------------------------------
+
+    let awaySince = 0;
+    window.TP = {
+        engine: (m) => engineSays(m),
+
+        on(m) {
+            switch (m.ev) {
+                case 'http':
+                    if (m.error) return settle(m.id, null, m.error);
+                    if (m.status >= 400) {
+                        let why = '';
+                        try { why = JSON.parse(new TextDecoder().decode(fromBase64(m.body))).error; } catch { /* not JSON */ }
+                        return settle(m.id, null, why || 'it answered with error ' + m.status);
+                    }
+                    return settle(m.id, fromBase64(m.body));
+                case 'mic': {
+                    const all = new Int16Array(fromBase64(m.pcm).buffer);
+                    for (let i = 0; i + 320 <= all.length; i += 320) {
+                        const frame = all.subarray(i, i + 320);
+                        if (call) call.mic(frame);
+                        else if (talking) {
+                            const h = talking.hear(frame);
+                            if (h.finished) spokenMessage(h.finished, h.spokeMs);
+                        }
+                    }
+                    return;
+                }
+                case 'micallowed': {
+                    const go = afterMic;
+                    afterMic = null;
+                    if (m.ok) go?.();
+                    else note('Android isn\'t letting the app use the microphone. You can allow it in the app\'s settings.');
+                    return;
+                }
+                case 'audiofailed':
+                    if (call) call.fail(new Error(m.text));
+                    else { stopTalking(); note(m.text); }
+                    return;
+                case 'playstart': case 'playend': return call?.audio(m);
+                case 'routes': return drawRoute(m);
+                case 'updatefailed': return window.Update.failed(m.text);
+                case 'hangup': return void call?.end();
+                case 'back':
+                    if ($('sheet').open) $('sheet').close();
+                    else if (call) native.leave();
+                    else if (screen === 'chat') leaveChat();
+                    else if (screen === 'settings') leaveSettings();
+                    else native.leave();
+                    return;
+                case 'tavernhidden':
+                    if (person && screen === 'chat' && Engine.ready) openChat(person);
+                    else if (Engine.ready) loadPeople(true);
+                    return;
+                case 'away': awaySince = Date.now(); return;
+                case 'here': {
+                    const gone = awaySince ? Date.now() - awaySince : 0;
+                    awaySince = 0;
+                    if (call || writing || gone < 5 * 60e3) return;
+                    window.Update.look();
+                    connect();   // pick up anything changed on the PC in the meantime
+                }
+            }
+        },
+    };
+
+    show('people');
+    connect();
+    window.Update.look();
+    native.uiReady();
+})();

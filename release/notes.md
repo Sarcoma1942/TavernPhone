@@ -1,0 +1,3 @@
+- The app now checks here for new versions and offers to install them. There's also a "Check for updates" button in Settings.
+- Waits while the model loads instead of giving up after 20 seconds, and shows how long it's been waking up.
+- Clearer messages when the model can't be reached.

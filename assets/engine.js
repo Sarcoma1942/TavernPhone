@@ -270,7 +270,7 @@
             const text = c.substituteParams(String(m.mes || ''));
             messages.push({ i, user: !!m.is_user, name: m.name, text: m.is_user ? text : split(text).answer });
         }
-        return { messages, name: c.name2, user: c.name1, more: from > 0 };
+        return { messages, name: c.name2, user: c.name1, more: from > 0, file: c.getCurrentChatId() };
     }
 
     async function stopNow() {
@@ -413,7 +413,36 @@
             });
         },
 
-        async open({ avatar }) {
+        /** Everything said to one character, newest first. "current" is the chat SillyTavern would open. */
+        async chats({ avatar }) {
+            const c = st();
+            const who = c.characters[findCharacter(avatar)];
+            const r = await fetch('/api/characters/chats', { method: 'POST', headers: c.getRequestHeaders(), body: JSON.stringify({ avatar_url: avatar }) });
+            if (!r.ok) throw new Error('SillyTavern couldn\'t list the chats.');
+            const found = await r.json();
+            const time = (t) => {
+                const m = t && c.timestampToMoment(t);
+                return m?.isValid?.() ? m.valueOf() : 0;
+            };
+            const chats = found.error ? [] : Object.values(found).map((x) => {
+                const file = String(x.file_name).replace(/\.jsonl$/, '');
+                const stamp = /^(.*?) ?- ?(\d{4}-\d{1,2}-\d{1,2} ?@.*)$/.exec(file);
+                const plain = stamp && stamp[1] === who.name;      // named by SillyTavern, not by you
+                return {
+                    file,
+                    title: plain ? '' : file,
+                    started: plain ? time(stamp[2]) : 0,
+                    last: time(x.last_mes),
+                    count: x.chat_items || 0,
+                    text: split(x.mes).answer.replace(/{{char}}/gi, () => who.name).replace(/{{user}}/gi, () => c.name1).replace(/\s+/g, ' ').trim().slice(0, 160),
+                };
+            });
+            chats.sort((a, b) => b.last - a.last);
+            return { chats, current: who.chat };
+        },
+
+        /** Opens a character on one of their chats, or on their current one. */
+        async open({ avatar, file }) {
             await stopNow();
             const c = st();
             const id = findCharacter(avatar);
@@ -430,6 +459,11 @@
                 }
             }
             if (String(st().characterId) !== String(id)) throw new Error('SillyTavern is busy. Try again in a moment.');
+            if (file && st().getCurrentChatId() !== file) {
+                const { chats } = await ops.chats({ avatar });
+                if (!chats.some((x) => x.file === file)) throw new Error('That chat isn\'t in SillyTavern any more.');
+                await st().openCharacterChat(file);
+            }
             return readChat();
         },
 
@@ -473,8 +507,27 @@
             return {};
         },
 
-        async newChat() {
+        async rename({ avatar, title }) {
             await stopNow();
+            const old = st().getCurrentChatId();
+            const name = String(title || '').replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+            if (!name) throw new Error('Type a name first.');
+            if (name === old) return readChat();
+            const { chats } = await ops.chats({ avatar });
+            if (chats.some((x) => x.file.toLowerCase() === name.toLowerCase())) throw new Error('Another chat already has that name.');
+            await Promise.race([st().renameChat(old, name), sleep(15000)]);
+            if (st().getCurrentChatId() === old) throw new Error('SillyTavern couldn\'t rename the chat.');
+            return readChat();
+        },
+
+        async newChat({ avatar }) {
+            await stopNow();
+            if (String(st().characterId) !== String(findCharacter(avatar))) {
+                // Opening someone you've never talked to already starts a chat, and so does opening one that was deleted.
+                const { chats, current } = await ops.chats({ avatar });
+                const opened = await ops.open({ avatar });
+                if (!chats.some((x) => x.file === current)) return opened;
+            }
             await st().executeSlashCommandsWithOptions('/newchat');
             await sleep(300);
             return readChat();
@@ -510,7 +563,7 @@
 
     // Requests are handled one at a time, apart from the ones that only look.
     let line = Promise.resolve();
-    const LOOK = { status: 1, connect: 1, picture: 1, read: 1 };
+    const LOOK = { status: 1, connect: 1, picture: 1, read: 1, chats: 1 };
 
     window.__tavernPhone = {
         ask(request) {

@@ -1,3 +1,3 @@
-- Characters no longer read a reasoning model's thinking out loud, and it no longer ends up in the chat as their reply. This works even when the thinking arrives without proper tags.
-- Two new switches in Settings: think before replying to texts (on), and think before answering on calls (off, so they answer sooner).
-- If a model spends its whole reply thinking, the app asks it again for just the answer.
+- Tapping someone now shows all your chats with them, newest first, with a button to start a new one.
+- Text or call from any chat in the list.
+- Give a chat a name from its menu.

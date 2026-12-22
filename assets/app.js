@@ -76,7 +76,7 @@
     let screen = 'people';
     function show(name) {
         screen = name;
-        for (const s of ['people', 'chat', 'calling', 'settings']) $(s).hidden = s !== name;
+        for (const s of ['people', 'chats', 'chat', 'calling', 'settings']) $(s).hidden = s !== name;
         if ($('sheet').open) $('sheet').close();
     }
 
@@ -133,7 +133,8 @@
                 Engine.ready = true;
                 linkNote('');
                 loadPeople(false);
-                if (person && screen === 'chat') openChat(person);
+                if (person && screen === 'chat') openChat(person, chatFile);
+                if (person && screen === 'chats') loadChats();
                 break;
             case 'loading':
                 pageProblem = '';
@@ -185,12 +186,12 @@
         }
     });
 
-    function ago(ms) {
+    function ago(ms, first = 'Last chat') {
         if (!ms) return 'No chats yet';
         const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 864e5);
-        if (days <= 0) return 'Last chat today, ' + new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-        if (days === 1) return 'Last chat yesterday';
-        return 'Last chat ' + new Date(ms).toLocaleDateString([], { day: 'numeric', month: 'short', year: days > 300 ? 'numeric' : undefined });
+        if (days <= 0) return first + ' today, ' + new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        if (days === 1) return first + ' yesterday';
+        return first + ' ' + new Date(ms).toLocaleDateString([], { day: 'numeric', month: 'short', year: days > 300 ? 'numeric' : undefined });
     }
 
     async function loadPeople(refresh) {
@@ -221,10 +222,10 @@
             when.textContent = ago(p.last);
             text.append(name, when);
             open.append(img, text);
-            open.onclick = () => openChat(p);
+            open.onclick = () => openChats(p);
             const ring = document.createElement('button');
             ring.className = 'icon call';
-            ring.setAttribute('aria-label', 'Call ' + p.name);
+            ring.setAttribute('aria-label', 'Call ' + p.name + ' in the chat you used last');
             ring.innerHTML = '<svg><use href="#i-call"/></svg>';
             ring.onclick = () => startCall(p);
             li.append(open, ring);
@@ -235,9 +236,84 @@
     }
     $('find').oninput = drawPeople;
 
-    // ---- chat ---------------------------------------------------------------------------
+    // ---- one person's chats --------------------------------------------------------------
 
     let person = null;
+    let chatFile = '';    // which of their chats is open
+
+    function chatsNote(text) {
+        $('chatsNote').textContent = text || '';
+        $('chatsNote').hidden = !text;
+    }
+
+    function openChats(p) {
+        if (person !== p) $('chatList').replaceChildren();
+        person = p;
+        $('chatsName').textContent = p.name;
+        face($('chatsFace'), p.avatar);
+        show('chats');
+        loadChats();
+    }
+
+    async function loadChats() {
+        const p = person;
+        if (!$('chatList').children.length) chatsNote('Getting your chats…');
+        try {
+            const { chats, current } = await Engine.ask('chats', { avatar: p.avatar });
+            if (person !== p) return;
+            $('chatList').replaceChildren(...chats.map((c) => chatRow(p, c, c.file === current)));
+            chatsNote(chats.length ? '' : 'No chats with them yet.');
+        } catch (e) {
+            if (person === p) chatsNote(e.message);
+        }
+    }
+
+    function chatRow(p, c, current) {
+        const li = document.createElement('li');
+        const open = document.createElement('button');
+        open.className = 'past';
+        const title = document.createElement('b');
+        title.textContent = c.title || (c.started ? ago(c.started, 'Started') : c.file);
+        const text = document.createElement('span');
+        text.textContent = c.text.replace(/\*/g, '');
+        const when = document.createElement('small');
+        when.textContent = [current && 'Last used', c.last && ago(c.last, 'Last message'), c.count + (c.count === 1 ? ' message' : ' messages')].filter(Boolean).join(' · ');
+        open.append(title, text, when);
+        open.onclick = () => openChat(p, c.file);
+        const ring = document.createElement('button');
+        ring.className = 'icon call';
+        ring.setAttribute('aria-label', 'Call in this chat');
+        ring.innerHTML = '<svg><use href="#i-call"/></svg>';
+        ring.onclick = () => startCall(p, c.file);
+        li.append(open, ring);
+        return li;
+    }
+
+    async function newChat(p) {
+        if (!Engine.ready) return (screen === 'chat' ? note : chatsNote)('Still connecting to SillyTavern.');
+        setWriting(null);
+        enterChat(p, true);
+        note('Starting a new chat…');
+        try {
+            const c = await Engine.ask('newChat', { avatar: p.avatar });
+            if (person !== p || screen !== 'chat') return;
+            drawChat(c);
+            note('');
+        } catch (e) {
+            if (person === p) note(e.message);
+        }
+    }
+
+    $('newChat').onclick = () => newChat(person);
+    $('chatsBack').onclick = leaveChats;
+    function leaveChats() {
+        person = null;
+        show('people');
+        if (Engine.ready) loadPeople(true);
+    }
+
+    // ---- chat ---------------------------------------------------------------------------
+
     let writing = null;   // {tag, el, started}
 
     /** Shows *actions* in italics. Everything is added as text, never as HTML. */
@@ -266,27 +342,38 @@
     }
 
     function drawChat(c) {
+        chatFile = c.file;
         $('messages').replaceChildren();
         for (const m of c.messages) bubble(m.text, m.user);
         toEnd();
     }
 
-    async function openChat(p) {
-        const same = person?.avatar === p.avatar && screen === 'chat';
+    function enterChat(p, empty) {
         person = p;
         setWriting(null);
         $('chatName').textContent = p.name;
         face($('chatFace'), p.avatar);
-        if (!same) $('messages').replaceChildren();
+        if (empty) {
+            chatFile = '';
+            $('messages').replaceChildren();
+        }
         show('chat');
+    }
+
+    /** @returns {Promise<boolean>} whether the chat is open. Without a file it's the one used last. */
+    async function openChat(p, file) {
+        const same = person?.avatar === p.avatar && screen === 'chat' && (!file || file === chatFile);
+        enterChat(p, !same);
         note('Opening chat…');
         try {
-            const c = await Engine.ask('open', { avatar: p.avatar });
-            if (person !== p) return;
+            const c = await Engine.ask('open', { avatar: p.avatar, file });
+            if (person !== p || screen !== 'chat') return false;
             drawChat(c);
             note('');
+            return true;
         } catch (e) {
             if (person === p) note(e.message);
+            return false;
         }
     }
 
@@ -363,9 +450,7 @@
         stopTalking();
         if (writing) Engine.ask('stop').catch(() => {});
         setWriting(null);
-        person = null;
-        show('people');
-        if (Engine.ready) loadPeople(true);
+        openChats(person);
     }
     $('chatBack').onclick = leaveChat;
     $('chatCall').onclick = () => startCall(person);
@@ -381,14 +466,42 @@
                 expectReply('again', {});
             } },
             { label: 'Choose their voice', go: () => chooseVoice(p) },
-            { label: 'Start a new chat', async go() {
-                note('Starting a new chat…');
-                setWriting(null);
-                try { drawChat(await Engine.ask('newChat')); note(''); } catch (e) { note(e.message); }
-            } },
+            { label: 'Name this chat', go: () => nameChat(p) },
+            { label: 'Start a new chat', go: () => newChat(p) },
             { label: 'Open in the full SillyTavern', go: () => native.showTavern(true) },
         ]);
     };
+
+    function nameChat(p) {
+        if (writing) return note('Wait for the reply first.');
+        sheet('Name this chat', []);
+        const form = document.createElement('form');
+        const box = document.createElement('input');
+        box.placeholder = 'Such as Trip to the coast';
+        box.maxLength = 80;
+        box.enterKeyHint = 'done';
+        const save = document.createElement('button');
+        save.className = 'wide';
+        save.textContent = 'Save';
+        form.append(box, save);
+        form.onsubmit = async (e) => {
+            e.preventDefault();
+            const title = box.value.trim();
+            if (!title) return;
+            $('sheet').close();
+            note('Saving the name…');
+            try {
+                const c = await Engine.ask('rename', { avatar: p.avatar, title });
+                if (person !== p || screen !== 'chat') return;
+                drawChat(c);
+                note('');
+            } catch (err) {
+                note(err.message);
+            }
+        };
+        $('sheetItems').append(form);
+        box.focus();
+    }
 
     // ---- voices ----------------------------------------------------------------------------
 
@@ -480,9 +593,9 @@
     let call = null;
     let clock = 0;
 
-    async function startCall(p) {
+    async function startCall(p, file) {
         if (call || !p) return;
-        if (screen !== 'chat' || person !== p) await openChat(p);
+        if ((screen !== 'chat' || person !== p) && !await openChat(p, file)) return;
         if (person !== p || !Engine.ready) return;
         stopTalking();
         withMic(() => {
@@ -735,11 +848,13 @@
                     if ($('sheet').open) $('sheet').close();
                     else if (call) native.leave();
                     else if (screen === 'chat') leaveChat();
+                    else if (screen === 'chats') leaveChats();
                     else if (screen === 'settings') leaveSettings();
                     else native.leave();
                     return;
                 case 'tavernhidden':
                     if (person && screen === 'chat' && Engine.ready) openChat(person);
+                    else if (person && screen === 'chats' && Engine.ready) loadChats();
                     else if (Engine.ready) loadPeople(true);
                     return;
                 case 'away': awaySince = Date.now(); return;

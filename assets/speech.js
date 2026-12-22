@@ -94,16 +94,52 @@
     const NOTHING = /^(you|thank you|thanks( for watching)?|bye|\.+|\[.*\]|\(.*\))[.!]?$/i;
     const isNoise = (text, ms) => !/[\p{L}\p{N}]/u.test(text) || (ms < 700 && NOTHING.test(text.trim()));
 
-    /** Hears when someone starts and stops talking, from loudness compared with the room. */
+    const loudness = (pcm) => {
+        let sum = 0;
+        for (let i = 0; i < pcm.length; i++) sum += pcm[i] * pcm[i];
+        return 20 * Math.log10(Math.sqrt(sum / Math.max(1, pcm.length)) / 32768 + 1e-6);
+    };
+
+    /** How loud a stretch of talking was: its louder frames, so pauses don't count. */
+    function levelOf(pcm) {
+        const all = [];
+        for (let i = 0; i + 320 <= pcm.length; i += 320) all.push(loudness(pcm.subarray(i, i + 320)));
+        all.sort((a, b) => b - a);
+        return all.length ? all[Math.floor(Math.min(all.length, 50) * 0.3)] : -96;
+    }
+
+    const CLOSER = 10;      // dB quieter than you usually are = someone further away
+
+    /**
+     * Hears when someone starts and stops talking, from loudness compared with the room. With "onlyMe" it also
+     * learns how loud you are, and ignores voices that are clearly quieter: you're closest to your microphone.
+     */
     class Ear {
         /** sensitivity 0 to 100, pauseMs = silence that ends a turn */
-        constructor({ sensitivity = 60, pauseMs = 700 } = {}) {
-            this.margin = 21 - sensitivity * 0.15;       // dB above the room: 21 (deaf) to 6 (twitchy)
-            this.lowest = -42 - sensitivity * 0.15;      // never trigger below this
+        constructor({ sensitivity = 60, pauseMs = 700, onlyMe = false, mine = null } = {}) {
+            this.sensitivity = sensitivity;
+            this.mine = this.learned = mine;               // your usual loudness in dB, null until known
+            this.setOnlyMe(onlyMe);
             this.pauseMs = pauseMs;
             this.room = -60;
             this.guarded = false;                          // true while the character is speaking
             this.reset();
+        }
+
+        setOnlyMe(yes) {
+            this.onlyMe = yes;
+            this.margin = 21 - this.sensitivity * 0.15 + (yes ? 3 : 0);    // dB above the room: 21 (deaf) to 6 (twitchy)
+            this.lowest = -42 - this.sensitivity * 0.15 + (yes ? 6 : 0);   // never trigger below this
+            this.startMs = yes ? 180 : 120;
+        }
+
+        /** Something you really said, to learn your loudness from. Louder counts more: the nearest voice is yours. */
+        learn(pcm) {
+            const level = levelOf(pcm);
+            if (this.mine === null) this.mine = level;
+            else this.mine += (level - this.mine) * (level > this.mine ? 0.6 : 0.15);
+            this.learned = this.mine;
+            return this.mine;
         }
 
         reset() {
@@ -113,6 +149,8 @@
             this.recent = [];
             this.take = null;
             this.voicedTotal = 0;
+            this.power = 0;
+            this.peak = -200;
         }
 
         /**
@@ -121,20 +159,30 @@
          */
         hear(pcm) {
             const ms = (pcm.length / RATE) * 1000;
-            let sum = 0;
-            for (let i = 0; i < pcm.length; i++) sum += pcm[i] * pcm[i];
-            const db = 20 * Math.log10(Math.sqrt(sum / Math.max(1, pcm.length)) / 32768 + 1e-6);
-            const line = Math.max(this.room + this.margin, this.lowest) + (this.guarded ? 5 : 0) - (this.talking ? 4 : 0);
-            const loud = db > line;
-            if (!loud && !this.talking) this.room += (db - this.room) * (db < this.room ? 0.2 : 0.02);
-            else if (loud) this.room += 0.004 * ms / 20;   // a room that got louder for good stops counting as talk
+            const db = loudness(pcm);
+            const line0 = Math.max(this.room + this.margin, this.lowest) + (this.guarded ? 5 : 0) - (this.talking ? 4 : 0);
+            const usual = this.onlyMe && this.mine !== null ? this.mine - CLOSER - (this.talking ? 3 : 0) : -200;
+            // Distant voices have loud moments too, so distance is judged over about an eighth of a second.
+            this.power += (10 ** (db / 10) - this.power) * Math.min(1, ms / 125);
+            const smooth = 10 * Math.log10(this.power + 1e-12);
+            // Once the loudest voice in a turn stops, the turn is over, whoever else goes on talking.
+            this.peak = this.talking ? Math.max(this.peak, smooth) : -200;
+            const near = this.onlyMe ? Math.max(usual, this.peak - 12) : -200;
+            const loud = db > line0 && smooth > near;
+            const far = !loud && !this.talking && db > line0;
+            if (!loud && !far && !this.talking) this.room += (db - this.room) * (db < this.room ? 0.2 : 0.02);
+            else if (loud || far) this.room += 0.004 * ms / 20;   // a room that got louder for good stops counting as talk
 
-            const out = { db, voicedMs: 0 };
+            // Heard but ignored. Let the bar down slowly, in case it's you talking more softly now.
+            this.farMs = far ? (this.farMs || 0) + ms : Math.max(0, (this.farMs || 0) - ms / 4);
+            if (far && this.mine > this.learned - 6) this.mine -= ms * (3 / 60000);
+
+            const out = { db, voicedMs: 0, ignoring: this.farMs > 600 };
             if (!this.talking) {
                 this.recent.push(pcm);
                 while (this.recent.length * ms > 400) this.recent.shift();
                 this.voiced = loud ? this.voiced + ms : Math.max(0, this.voiced - ms);
-                if (this.voiced >= 120) {
+                if (this.voiced >= this.startMs) {
                     this.talking = true;
                     this.quiet = 0;
                     this.voicedTotal = this.voiced;
@@ -198,5 +246,5 @@
         return bytes;
     }
 
-    root.Speech = { RATE, forVoice, Splitter, isEcho, isNoise, Ear, wav, toBase64, fromBase64 };
+    root.Speech = { RATE, forVoice, Splitter, isEcho, isNoise, Ear, join, wav, toBase64, fromBase64 };
 })(typeof window === 'undefined' ? globalThis : window);

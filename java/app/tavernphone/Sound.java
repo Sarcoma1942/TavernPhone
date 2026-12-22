@@ -11,6 +11,8 @@ import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
+import android.media.audiofx.AutomaticGainControl;
+import android.media.audiofx.NoiseSuppressor;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -62,6 +64,7 @@ final class Sound {
     private boolean ducked;
 
     private int route;
+    private volatile AudioDeviceInfo headset;   // the headset the call is on, null for speaker or earpiece
     private int picked;      // chosen by hand during this call, 0 if not
     private AudioFocusRequest focus;
     private AudioDeviceCallback devices;
@@ -111,6 +114,7 @@ final class Sound {
             call = false;
             if (devices != null) manager.unregisterAudioDeviceCallback(devices);
             devices = null;
+            headset = null;
             if (Build.VERSION.SDK_INT >= 31) {
                 manager.clearCommunicationDevice();
             } else {
@@ -174,6 +178,8 @@ final class Sound {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
         AudioRecord mic = null;
         AcousticEchoCanceler echo = null;
+        NoiseSuppressor noise = null;
+        AutomaticGainControl gain = null;
         try {
             int least = AudioRecord.getMinBufferSize(MIC_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
             mic = new AudioRecord(
@@ -184,11 +190,21 @@ final class Sound {
                 echo = AcousticEchoCanceler.create(mic.getAudioSessionId());
                 if (echo != null) echo.setEnabled(true);
             }
+            if (forCall && NoiseSuppressor.isAvailable()) {
+                noise = NoiseSuppressor.create(mic.getAudioSessionId());
+                if (noise != null) noise.setEnabled(true);
+            }
+            if (forCall && AutomaticGainControl.isAvailable()) {   // it turns distant voices up, so nobody sounds far away
+                gain = AutomaticGainControl.create(mic.getAudioSessionId());
+                if (gain != null) gain.setEnabled(false);
+            }
             mic.startRecording();
             if (mic.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
                 throw new IllegalStateException("Another app is using the microphone.");
             }
             byte[] block = new byte[MIC_RATE / 25 * 2];   // 40 ms
+            String using = null;
+            int blocks = 0;
             while (micOn && micThread == Thread.currentThread()) {
                 int got = 0;
                 while (got < block.length) {
@@ -197,6 +213,7 @@ final class Sound {
                     got += n;
                 }
                 tell("mic", "pcm", Base64.encodeToString(block, Base64.NO_WRAP));
+                if (forCall && blocks++ % 25 == 0) using = checkMic(mic, using);
             }
         } catch (SecurityException e) {
             tell("audiofailed", "text", "The app isn't allowed to use the microphone.");
@@ -204,8 +221,32 @@ final class Sound {
             if (micOn) tell("audiofailed", "text", String.valueOf(e.getMessage()));
         } finally {
             if (echo != null) echo.release();
+            if (noise != null) noise.release();
+            if (gain != null) gain.release();
             if (mic != null) mic.release();
         }
+    }
+
+    /** Keeps the call on the headset's own microphone, and says which one is really in use when that changes. */
+    private String checkMic(AudioRecord mic, String before) {
+        AudioDeviceInfo wanted = headset;
+        AudioDeviceInfo now = mic.getRoutedDevice();
+        if (wanted == null) {
+            if (mic.getPreferredDevice() != null) mic.setPreferredDevice(null);
+        } else if (now == null || now.getType() != wanted.getType()) {
+            for (AudioDeviceInfo d : manager.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+                if (d.getType() == wanted.getType() && String.valueOf(d.getProductName()).equals(String.valueOf(wanted.getProductName()))) {
+                    mic.setPreferredDevice(d);
+                    break;
+                }
+            }
+        }
+        if (now == null) return before;
+        boolean own = !isHeadset(now.getType());
+        String name = own ? "phone" : String.valueOf(now.getProductName());
+        String state = name + (wanted != null);
+        if (!state.equals(before)) tell("micused", "name", name, "phone", own, "headset", wanted != null);
+        return state;
     }
 
     // ---- playback ----------------------------------------------------------------
@@ -415,10 +456,12 @@ final class Sound {
     private void setRoute(int id) {
         if (!call) return;
         int type = id;
+        AudioDeviceInfo chosen = null;
         if (Build.VERSION.SDK_INT >= 31) {
             for (AudioDeviceInfo d : manager.getAvailableCommunicationDevices()) {
                 if (d.getId() != id) continue;
                 type = d.getType();
+                chosen = d;
                 if (manager.setCommunicationDevice(d)) route = id;
             }
         } else {
@@ -430,6 +473,7 @@ final class Sound {
                 manager.setBluetoothScoOn(true);
             }
         }
+        headset = chosen != null && isHeadset(type) ? chosen : null;
         listener.atEar(type == EARPIECE);
         tellRoutes();
     }

@@ -1,7 +1,7 @@
 // One phone call: ring, listen, answer, get interrupted.
 (function () {
     'use strict';
-    const { Splitter, isEcho, isNoise, Ear, wav, toBase64, fromBase64, forVoice } = window.Speech;
+    const { Splitter, isEcho, isNoise, Ear, join, wav, toBase64, fromBase64, forVoice } = window.Speech;
     const PLAY_RATE = 24000;
 
     // ---- Voice Bridge ------------------------------------------------------
@@ -63,7 +63,10 @@
             Object.assign(this, o);
             const s = window.Settings.get();
             this.speed = s.speed;
-            this.ear = new Ear({ sensitivity: s.sensitivity, pauseMs: s.pauseMs });
+            this.ear = new Ear({ sensitivity: s.sensitivity, pauseMs: s.pauseMs, onlyMe: s.listen === 'me' });
+            this.listen = s.listen;     // 'me', 'open' or 'hold'
+            this.pressed = null;        // sound recorded while the talk button is held
+            this.ignoring = false;
             this.hello = s.hello;
             this.phase = 'ringing';
             this.caption = '';
@@ -224,7 +227,7 @@
                 this.ear.guarded = true;
                 this.spokenLately = (this.spokenLately + ' ' + p.text).slice(-600);
                 this.set({ phase: 'speaking', caption: p.text, problem: '' });
-                if (this.ear.talking) this.hold();   // you were already talking when the answer arrived
+                if (this.ear.talking || this.pressed) this.hold();   // you were already talking when the answer arrived
             } else {
                 p.state = 'said';
                 this.fetchVoices(r);
@@ -245,17 +248,58 @@
 
         mic(pcm) {
             if (this.over || this.ringing || this.muted) return;
+            if (this.listen === 'hold') {
+                this.pressed?.push(pcm);
+                return;
+            }
             const h = this.ear.hear(pcm);
+            if (h.ignoring !== this.ignoring) this.set({ ignoring: h.ignoring });
             this.level = Math.max(0, Math.min(1, (h.db + 60) / 45));
             this.onLevel?.(this.level);
             const speaking = this.phase === 'speaking';
             if (h.started && speaking) window.Phone.duck(true);
-            // About a third of a second of real talking: stop and listen.
-            if (speaking && !this.held && h.voicedMs >= 320) this.hold();
+            // About a third of a second of real talking (a little more in company): stop and listen.
+            if (speaking && !this.held && h.voicedMs >= (this.ear.onlyMe ? 440 : 320)) this.hold();
             if (h.finished) {
                 window.Phone.duck(false);
                 this.heard(h.finished, h.spokeMs);
             }
+        }
+
+        /** 'me' = only the closest voice, 'open' = anyone, 'hold' = only while the button is held. */
+        setListen(how) {
+            this.ear.reset();
+            this.ear.setOnlyMe(how === 'me');
+            this.pressed = null;
+            window.Phone.duck(false);
+            this.letGo();
+            this.set({ listen: how, ignoring: false });
+        }
+
+        press() {
+            if (this.over || this.ringing || this.listen !== 'hold' || this.pressed) return;
+            clearTimeout(this.releasing);
+            this.pressed = [];
+            this.set({ muted: false });
+            if (this.phase === 'speaking') this.hold();
+        }
+
+        release() {
+            const parts = this.pressed;
+            if (!parts) return;
+            this.releasing = setTimeout(() => {      // the last bit of sound is still on its way
+                if (this.pressed !== parts) return;
+                this.pressed = null;
+                this.onChange(this);
+                const ms = parts.length * 20;
+                if (ms > 500) this.heard(join(parts), ms);
+                else if (!this.transcribing) this.letGo();
+            }, 200);
+        }
+
+        /** Another speaker or headset: you'll sound louder or quieter on it. */
+        setLevel(mine) {
+            this.ear.mine = this.ear.learned = mine ?? null;
         }
 
         hold() {
@@ -286,10 +330,11 @@
             if (this.over) return;
             const mine = this.held || this.reply;
             if (isNoise(text, ms) || (mine && isEcho(text, this.spokenLately))) {
-                if (!this.ear.talking && !this.transcribing && !this.waiting) this.letGo();
+                if (!this.ear.talking && !this.pressed && !this.transcribing && !this.waiting) this.letGo();
                 else this.sendWaiting();
                 return;
             }
+            this.onLearned?.(this.ear.learn(pcm));
             this.waiting = (this.waiting + ' ' + text).trim();
             this.set({ mine: this.waiting, problem: '' });
             await this.sendWaiting();
@@ -297,7 +342,7 @@
 
         /** Sends what was heard once you've really stopped, interrupting the character if needed. */
         async sendWaiting() {
-            if (this.over || !this.waiting || this.ear.talking || this.transcribing || this.sending) return;
+            if (this.over || !this.waiting || this.ear.talking || this.pressed || this.transcribing || this.sending) return;
             this.sending = true;
             const text = this.waiting;
             this.waiting = '';
@@ -352,7 +397,8 @@
 
         mute(on) {
             this.ear.reset();
-            this.set({ muted: on });
+            this.pressed = null;
+            this.set({ muted: on, ignoring: false });
             if (on) {
                 window.Phone.duck(false);
                 this.letGo();

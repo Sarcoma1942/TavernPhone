@@ -61,11 +61,14 @@ h2 { flex: 1; font-size: 19px; font-weight: 600; overflow: hidden; text-overflow
 #callProblem { color: #ffb4a8; font-size: 14px; }
 #callType { width: 100%; padding-bottom: 14px; }
 #callBox { width: 100%; padding: 12px 18px; border: 0; border-radius: 24px; background: var(--raised); }
-.controls { display: flex; justify-content: center; gap: 26px; margin-bottom: 26px; }
+.controls { display: flex; justify-content: center; gap: 10px; margin-bottom: 26px; }
 .controls button { display: flex; flex-direction: column; align-items: center; gap: 7px; font-size: 13px; color: var(--soft); width: 76px; }
 .controls b { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 84px; }
 .controls span { width: 60px; height: 60px; border-radius: 50%; display: grid; place-items: center; background: var(--raised); color: var(--ink); }
 .controls button.on span { background: var(--ink); color: var(--ground); }
+#holdTalk { width: 100%; max-width: 340px; padding: 22px; margin-bottom: 20px; border-radius: 40px; font-size: 18px; touch-action: none; user-select: none; -webkit-user-select: none; }
+#holdTalk.on { background: var(--green); }
+.soft { color: var(--soft); font-size: 13px; }
 #hangUp { width: 72px; height: 72px; border-radius: 50%; background: var(--red); display: grid; place-items: center; flex: none; }
 #hangUp svg { width: 32px; height: 32px; transform: rotate(135deg); }
 

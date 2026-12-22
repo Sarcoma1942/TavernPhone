@@ -1,3 +1,4 @@
-- The app now checks here for new versions and offers to install them. There's also a "Check for updates" button in Settings.
-- Waits while the model loads instead of giving up after 20 seconds, and shows how long it's been waking up.
-- Clearer messages when the model can't be reached.
+- Calls now listen to the closest voice, learn how loud you are, and ignore people further away.
+- New button on the call screen to choose who to listen to: only you, everyone nearby, or only while you hold a button.
+- On a headset, the app now makes sure it's using the headset's own microphone, and the call screen shows which one is in use.
+- Someone else talking in the background no longer stops your turn from ending.

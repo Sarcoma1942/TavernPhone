@@ -9,7 +9,7 @@
 
     const DEFAULTS = {
         tavern: '', voice: '', user: '', pass: '', defaultVoice: 'af_heart', speed: 1,
-        sensitivity: 60, pauseMs: 700, hello: true, voices: {}, voiceList: [],
+        sensitivity: 60, pauseMs: 700, hello: true, listen: 'me', levels: {}, voices: {}, voiceList: [],
     };
     const Settings = window.Settings = {
         value: Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('settings') || '{}')),
@@ -497,6 +497,7 @@
             call = new window.Call({
                 name: p.name, avatar: p.avatar, voice: voiceOf(p),
                 onChange: drawCall,
+                onLearned: (mine) => Settings.save({ levels: { ...Settings.get().levels, [routeNow]: Math.round(mine) } }),
                 onEnd: (problem) => {
                     native.stopAudio();
                     clearInterval(clock);
@@ -510,6 +511,8 @@
                 },
             });
             call.onLevel = (v) => { if (call?.phase !== 'speaking') $('halo').style.setProperty('--level', v.toFixed(2)); };
+            call.setLevel(Settings.get().levels[routeNow]);
+            $('callMic').textContent = '';
             clock = setInterval(() => call && drawCall(call), 1000);
             call.start();
         });
@@ -524,7 +527,11 @@
         $('callState').textContent = c.muted && c.phase !== 'speaking' && !c.ringing ? time + '  Muted' : (time ? time + '  ' : '') + state;
         $('callMine').textContent = c.mine ? 'You: ' + c.mine : '';
         $('callCaption').textContent = c.caption;
-        $('callProblem').textContent = c.problem;
+        $('callProblem').textContent = c.problem || (c.ignoring && c.phase === 'listening' ? 'Ignoring a quieter voice. Speak up if that\'s you.' : '');
+        $('listenName').textContent = { me: 'Only me', open: 'Everyone', hold: 'Hold' }[c.listen];
+        $('holdTalk').hidden = c.listen !== 'hold';
+        $('holdTalk').classList.toggle('on', !!c.pressed);
+        $('holdTalk').textContent = c.pressed ? 'Listening…' : 'Hold to talk';
         $('callMute').classList.toggle('on', c.muted);
         if (c.phase === 'speaking') $('halo').style.setProperty('--level', '0.5');
         else if (c.phase !== 'listening') $('halo').style.setProperty('--level', '0');
@@ -532,6 +539,17 @@
 
     $('hangUp').onclick = () => call?.end();
     $('callMute').onclick = () => call?.mute(!call.muted);
+    $('callListen').onclick = () => {
+        const pick = (how) => () => { Settings.save({ listen: how }); call?.setListen(how); };
+        sheet('Listen to', [
+            { label: 'Only me: ignores people further away', on: call?.listen === 'me', go: pick('me') },
+            { label: 'Everyone nearby', on: call?.listen === 'open', go: pick('open') },
+            { label: 'Me, while I hold a button', on: call?.listen === 'hold', go: pick('hold') },
+        ]);
+    };
+    $('holdTalk').onpointerdown = (e) => { $('holdTalk').setPointerCapture(e.pointerId); call?.press(); };
+    $('holdTalk').onpointerup = $('holdTalk').onpointercancel = () => call?.release();
+    $('holdTalk').oncontextmenu = (e) => e.preventDefault();
     $('callKeys').onclick = () => {
         const f = $('callType');
         f.hidden = !f.hidden;
@@ -545,9 +563,15 @@
     };
 
     let routes = [];
+    let routeNow = '';
     function drawRoute(ev) {
         routes = ev.routes;
-        $('routeName').textContent = routes.find((r) => r.id === ev.current)?.name || 'Sound';
+        const name = routes.find((r) => r.id === ev.current)?.name || 'Sound';
+        $('routeName').textContent = name;
+        if (name !== routeNow) {
+            routeNow = name;
+            call?.setLevel(Settings.get().levels[name]);
+        }
         $('callRoute').dataset.current = ev.current;
     }
     $('callRoute').onclick = () => {
@@ -572,6 +596,7 @@
         $('sSens').value = s.sensitivity;
         $('sPause').value = s.pauseMs;
         $('sHello').checked = s.hello;
+        $('sListen').value = s.listen;
         $('checkResult').textContent = '';
         window.Update.opened();
         drawVoiceChoices();
@@ -603,7 +628,7 @@
             tavern: address($('sStavern').value), voice: address($('sVoice').value),
             user: $('sUser').value, pass: $('sPass').value,
             speed: Number($('sSpeed').value), sensitivity: Number($('sSens').value),
-            pauseMs: Number($('sPause').value), hello: $('sHello').checked,
+            pauseMs: Number($('sPause').value), hello: $('sHello').checked, listen: $('sListen').value,
             defaultVoice: $('sDefault').value || old.defaultVoice,
         });
         const s = Settings.get();
@@ -697,6 +722,10 @@
                     return;
                 case 'playstart': case 'playend': return call?.audio(m);
                 case 'routes': return drawRoute(m);
+                case 'micused':
+                    $('callMic').textContent = !m.phone ? 'Microphone: ' + m.name
+                        : m.headset ? 'Using the phone\'s microphone, not your headset\'s' : '';
+                    return;
                 case 'updatefailed': return window.Update.failed(m.text);
                 case 'hangup': return void call?.end();
                 case 'back':

@@ -68,6 +68,7 @@
             this.pressed = null;        // sound recorded while the talk button is held
             this.ignoring = false;
             this.hello = s.hello;
+            this.think = s.thinkCalls;
             this.phase = 'ringing';
             this.caption = '';
             this.mine = '';
@@ -138,7 +139,7 @@
                 startedAt: Date.now(),
             };
             if (!this.ringing) this.set({ phase: 'thinking', caption: '' });
-            window.Engine.ask('send', { tag, text }).catch((e) => {
+            window.Engine.ask('send', { tag, text, think: this.think }).catch((e) => {
                 if (this.reply?.tag !== tag) return;
                 this.reply = null;
                 this.trouble(e.message);
@@ -160,6 +161,14 @@
                 this.reply = null;
                 this.trouble(ev.error);
                 return;
+            }
+            if (ev.restart) {        // what we had was the model thinking, not the character talking
+                window.Phone.flush();
+                r.pieces = [];
+                r.text = '';
+                r.splitter = new Splitter(this.name);
+                this.ear.guarded = false;
+                if (this.phase === 'speaking') this.set({ phase: 'thinking', caption: '' });
             }
             if (ev.ev === 'done') {
                 // The finished text can be tidied up by SillyTavern, so find our place in it again.
@@ -193,7 +202,7 @@
                     p.state = 'said';
                     this.set({ problem: e.message });
                 }).then(() => {
-                    if (this.reply !== r || this.over) return;
+                    if (this.reply !== r || this.over || !r.pieces.includes(p)) return;
                     this.handOver(r);
                     this.fetchVoices(r);
                     this.checkFinished(r);

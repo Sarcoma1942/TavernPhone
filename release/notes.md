@@ -1,4 +1,3 @@
-- Calls now listen to the closest voice, learn how loud you are, and ignore people further away.
-- New button on the call screen to choose who to listen to: only you, everyone nearby, or only while you hold a button.
-- On a headset, the app now makes sure it's using the headset's own microphone, and the call screen shows which one is in use.
-- Someone else talking in the background no longer stops your turn from ending.
+- Characters no longer read a reasoning model's thinking out loud, and it no longer ends up in the chat as their reply. This works even when the thinking arrives without proper tags.
+- Two new switches in Settings: think before replying to texts (on), and think before answering on calls (off, so they answer sooner).
+- If a model spends its whole reply thinking, the app asks it again for just the answer.

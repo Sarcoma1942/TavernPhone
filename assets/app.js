@@ -9,7 +9,7 @@
 
     const DEFAULTS = {
         tavern: '', voice: '', user: '', pass: '', defaultVoice: 'af_heart', speed: 1,
-        sensitivity: 60, pauseMs: 700, hello: true, listen: 'me', levels: {}, voices: {}, voiceList: [],
+        sensitivity: 60, pauseMs: 700, hello: true, thinkCalls: false, thinkTexts: true, listen: 'me', levels: {}, voices: {}, voiceList: [],
     };
     const Settings = window.Settings = {
         value: Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('settings') || '{}')),
@@ -242,8 +242,7 @@
 
     /** Shows *actions* in italics. Everything is added as text, never as HTML. */
     function fill(el, text) {
-        const clean = text.replace(/<(think|thinking|reasoning)>[\s\S]*?(<\/\1>|$)/gi, '').trim();
-        el.replaceChildren(...clean.split(/(\*[^*\n]+\*)/).filter(Boolean).map((part) => {
+        el.replaceChildren(...text.trim().split(/(\*[^*\n]+\*)/).filter(Boolean).map((part) => {
             if (!/^\*[^*\n]+\*$/.test(part)) return document.createTextNode(part.replace(/\*\*/g, ''));
             const em = document.createElement('em');
             em.textContent = part.slice(1, -1);
@@ -303,7 +302,7 @@
         setWriting(w);
         toEnd();
         setTimeout(() => { if (writing === w && !w.got && $('chatNote').hidden) note('Waking up the model. The first reply can take a minute.'); }, 8000);
-        Engine.ask(op, { ...args, tag: w.tag }).catch((e) => chatSays({ ev: 'failed', tag: w.tag, unsent: true, error: e.message }));
+        Engine.ask(op, { ...args, tag: w.tag, think: Settings.get().thinkTexts }).catch((e) => chatSays({ ev: 'failed', tag: w.tag, unsent: true, error: e.message }));
     }
 
     const minutes = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
@@ -327,6 +326,7 @@
             return;
         }
         if (!w.got) { w.got = true; note(''); }
+        if (!m.thinking !== !w.thinking) { w.thinking = m.thinking; note(m.thinking ? 'Thinking…' : ''); }
         fill(w.el, m.text);
         if (m.ev === 'done') {
             w.el.classList.remove('busy');
@@ -596,6 +596,8 @@
         $('sSens').value = s.sensitivity;
         $('sPause').value = s.pauseMs;
         $('sHello').checked = s.hello;
+        $('sThinkCalls').checked = s.thinkCalls;
+        $('sThinkTexts').checked = s.thinkTexts;
         $('sListen').value = s.listen;
         $('checkResult').textContent = '';
         window.Update.opened();
@@ -628,7 +630,8 @@
             tavern: address($('sStavern').value), voice: address($('sVoice').value),
             user: $('sUser').value, pass: $('sPass').value,
             speed: Number($('sSpeed').value), sensitivity: Number($('sSens').value),
-            pauseMs: Number($('sPause').value), hello: $('sHello').checked, listen: $('sListen').value,
+            pauseMs: Number($('sPause').value), hello: $('sHello').checked,
+            thinkCalls: $('sThinkCalls').checked, thinkTexts: $('sThinkTexts').checked, listen: $('sListen').value,
             defaultVoice: $('sDefault').value || old.defaultVoice,
         });
         const s = Settings.get();

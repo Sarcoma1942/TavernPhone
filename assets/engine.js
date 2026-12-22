@@ -24,7 +24,133 @@
     let running = null;      // promise of the reply being written
     let lastProblem = '';    // the last error SillyTavern showed
     let inCall = false;
-    let streamingBefore = null;
+    let giveBack = null;     // puts SillyTavern's streaming setting back after a call
+    let stopped = false;     // the reply being written was stopped on purpose
+    let seenThinking = false; // this model has thought out loud since the app started
+    let closesOnly = false;  // ...without marking where the thinking began
+
+    // ---- thinking ---------------------------------------------------------
+    // Reasoning models plan before they answer. SillyTavern only spots that when its tags are set up just
+    // right, and with "Start Reply With: <think>" the opening tag is in the prompt, not in the reply.
+
+    const NAMES = '[\\w-]*think(?:ing)?|reasoning|thoughts?';
+    const OPEN = new RegExp(`<(?:${NAMES})>|\\[THINK\\]`, 'i');
+    const CLOSE = new RegExp(`</(?:${NAMES})>|\\[/THINK\\]`, 'i');
+    const HALF_TAG = /(?:<\/?[\w-]{0,24}|\[\/?[A-Z]{0,5})$/;
+    const escaped = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    /** Untagged planning, such as "Okay, Sam wants me to…". Characters talk to you, not about you. */
+    function soundsLikePlanning(text, guess) {
+        const user = escaped(st().name1 || 'user');
+        const who = `(?:the user|${user})`;
+        const start = text.trimStart().slice(0, 300);
+        // A story can say "Now Sam is…", so in writing only the unmistakable openings count.
+        if (guess === 'text') return new RegExp(`^(?:ok|okay|alright|hmm+)\\b[\\s,.!…—-]*(?:so\\b[\\s,]*)?${who} (?:wants|asked|is asking|has asked)\\b`, 'i').test(start);
+        return new RegExp(`^(?:ok|okay|alright|all right|right|hmm+|well|so|first|now|let's see|let me see)\\b[\\s,.!…—-]*(?:(?:so|well|now|here|then)\\b[\\s,]*)?${who}(?:'s| (?:wants|is|has|just|asked|asks|said|says|seems|wanted|needs|would like))\\b`, 'i').test(start)
+            || new RegExp(`^${who} (?:wants|asked|is asking|has asked|would like|needs) (?:me|for me|to|a|an)\\b`, 'i').test(start)
+            || /^[^"“*]{0,200}\b(?:the user (?:wants|is|has|asked|said|just|seems)|I (?:need to|should|must|have to) (?:respond|reply|write|craft|portray|stay in character|simulate|roleplay))\b/i.test(start);
+    }
+
+    /**
+     * Separates what the character says from what the model was thinking.
+     * @param {{final?: boolean, open?: boolean, guess?: 'call' | 'text'}} how open = the reply starts inside its thinking,
+     *     guess = also catch thinking that has no tags
+     */
+    function split(raw, { final = true, open = false, guess = '' } = {}) {
+        let rest = String(raw || '');
+        const own = st().powerUserSettings?.reasoning || {};
+        if (own.prefix?.trim() && own.suffix?.trim()) rest = rest.replace(own.prefix.trim(), '<think>').replace(own.suffix.trim(), '</think>');
+        if (open && !OPEN.test(rest.slice(0, 40))) rest = '<think>' + rest;
+        let answer = '';
+        let thinking = '';
+        let unfinished = false;
+        for (;;) {
+            const from = OPEN.exec(rest);
+            const to = CLOSE.exec(rest);
+            if (to && (!from || to.index < from.index)) {      // closed without being opened: all of it was thinking
+                thinking += answer + rest.slice(0, to.index);
+                answer = '';
+                rest = rest.slice(to.index + to[0].length);
+            } else if (from) {
+                answer += rest.slice(0, from.index);
+                rest = rest.slice(from.index + from[0].length);
+                const end = CLOSE.exec(rest);
+                thinking += rest.slice(0, end ? end.index : rest.length);
+                rest = end ? rest.slice(end.index + end[0].length) : '';
+                unfinished = !end;
+            } else {
+                answer += rest;
+                break;
+            }
+        }
+        if (!final) answer = answer.replace(HALF_TAG, '');
+        if (guess && !thinking && answer) {
+            if (soundsLikePlanning(answer, guess)) {
+                thinking = answer;
+                answer = '';
+                unfinished = true;
+            } else if (!final && /^\s*(?:ok|okay|alright|all|right|hmm+|well|so|first|now|let's|let)\b/i.test(answer) && answer.trim().split(/\s+/).length < 8) {
+                answer = '';      // could go either way, so wait for a few more words
+            }
+        }
+        return { answer: thinking ? answer.trimStart() : answer, thinking: thinking.trim(), unfinished };
+    }
+
+    /** Changes a SillyTavern setting for a while. If SillyTavern saves meanwhile, it saves the real value. */
+    function lend(settings, key, value) {
+        const real = settings[key];
+        settings[key] = value;
+        Object.defineProperty(settings, 'toJSON', { configurable: true, enumerable: false, value() { return { ...this, [key]: real }; } });
+        return () => {
+            settings[key] = real;
+            delete settings.toJSON;
+        };
+    }
+
+    /** Sets up one reply to be written with or without thinking. Returns what undoes it. */
+    function prepare(think) {
+        const c = st();
+        const power = c.powerUserSettings;
+        const startWith = String(power.user_prompt_bias || '');
+        const opened = OPEN.exec(startWith);
+        if (think) return { open: !!opened && !CLOSE.test(startWith), undo() {} };
+        const undos = [];
+        if (opened) undos.push(lend(power, 'user_prompt_bias', startWith.slice(0, opened.index)));
+        const thinks = opened || seenThinking || power.reasoning?.auto_parse || c.chat.some((m) => m.extra?.reasoning);
+        if (thinks && c.mainApi !== 'openai') {
+            // Hand the model a finished, empty thought, so the next thing it writes is the answer.
+            const tag = opened?.[0] || OPEN.exec(power.reasoning?.prefix || '')?.[0] || '<think>';
+            const empty = `${tag}\n\n${tag[0]}/${tag.slice(1)}\n\n`;
+            const add = (data, dryRun) => {
+                if (!dryRun && typeof data?.prompt === 'string') data.prompt += (/\s$/.test(data.prompt) ? '' : '\n') + empty;
+            };
+            c.eventSource.on(c.eventTypes.GENERATE_AFTER_DATA, add);
+            undos.push(() => c.eventSource.removeListener(c.eventTypes.GENERATE_AFTER_DATA, add));
+        }
+        return { open: false, undo: () => undos.forEach((f) => f()) };
+    }
+
+    /** Takes thinking out of the finished message and files it where SillyTavern keeps it. */
+    async function tidy(index, how) {
+        const c = st();
+        const m = c.chat[index];
+        const filed = String(m.extra?.reasoning || '');
+        let found = split(m.mes, { ...how, open: how.open && !filed && !!String(m.mes).trim() });
+        // With mismatched tags SillyTavern can file the answer away along with the thinking.
+        if (!found.answer.trim() && filed) {
+            found = split(filed, { open: true });
+            if (!found.thinking) found.thinking = filed;
+        }
+        if (found.thinking || filed) seenThinking = true;
+        if (found.answer.trim() && found.answer !== m.mes) {
+            m.extra = Object.assign(m.extra || {}, { reasoning: found.thinking || filed });
+            const swipe = m.swipe_info?.[m.swipe_id];
+            if (swipe) swipe.extra = Object.assign(swipe.extra || {}, { reasoning: m.extra.reasoning });
+            await setMessageText(index, found.answer);
+            c.updateReasoningUI?.(index);
+        }
+        return found.answer;
+    }
 
     // ---- helpers ----------------------------------------------------------
 
@@ -141,13 +267,15 @@
         for (let i = from; i < c.chat.length; i++) {
             const m = c.chat[i];
             if (m.is_system) continue;
-            messages.push({ i, user: !!m.is_user, name: m.name, text: c.substituteParams(String(m.mes || '')) });
+            const text = c.substituteParams(String(m.mes || ''));
+            messages.push({ i, user: !!m.is_user, name: m.name, text: m.is_user ? text : split(text).answer });
         }
         return { messages, name: c.name2, user: c.name1, more: from > 0 };
     }
 
     async function stopNow() {
         if (!running) return;
+        stopped = true;
         giveUp?.();
         const current = running;
         st().stopGeneration();
@@ -163,37 +291,88 @@
         await c.saveChat();
     }
 
-    /** Runs one SillyTavern generation, forwarding the text as it is written. */
-    function write(tag, start, isRedo) {
+    /** Runs one SillyTavern generation, forwarding the character's words, but not their thinking, as they are written. */
+    function write(tag, start, { isRedo = false, think = true } = {}) {
         const c = st();
         const { eventSource, eventTypes } = c;
         const before = c.chat.length;
-        const onToken = (text) => emit('token', { tag, text: String(text || '') });
+        const guess = inCall ? 'call' : 'text';
+        let how = { open: false, guess };
+        let sent = '';
+        const onToken = (raw) => {
+            const now = split(raw, { ...how, final: false });
+            if (now.thinking && !OPEN.test(String(raw)) && CLOSE.test(String(raw)) && !how.open) closesOnly = true;
+            // It turned out to be thinking after some of it was already passed on.
+            const restart = !!sent && !now.answer.startsWith(sent.trimEnd());
+            sent = now.answer;
+            emit('token', { tag, text: now.answer, thinking: !now.answer.trim() && !!now.thinking, restart });
+        };
+        const settle = async () => {
+            // A stopped or streaming reply can still be settling when generate() returns.
+            for (let i = 0; i < 40 && document.body.dataset.generating === 'true'; i++) await sleep(100);
+        };
+        const gotReply = () => {
+            const now = st().chat;
+            const last = now[now.length - 1];
+            return last && !last.is_user && !last.is_system && now.length > before - (isRedo ? 1 : 0);
+        };
         lastProblem = '';
+        stopped = false;
         eventSource.on(eventTypes.STREAM_TOKEN_RECEIVED, onToken);
         running = (async () => {
             let failure = null;
             let started = false;
+            let answer = '';
+            const attempt = async (thinking, go) => {
+                const ready = prepare(thinking);
+                how = { open: ready.open || (thinking && closesOnly), guess };
+                try {
+                    await go();
+                    await settle();
+                } finally {
+                    ready.undo();
+                }
+                answer = gotReply() ? await tidy(st().chat.length - 1, how) : '';
+            };
             try {
                 await Promise.race([ensureConnected(), new Promise((_, no) => { giveUp = () => no(new Error('Stopped.')); })]);
                 giveUp = null;
                 started = true;
-                await start();
+                await attempt(think, start);
+                // Nothing but thinking came out, usually because it used up the response length. Ask for just the answer.
+                if (!stopped && gotReply() && !answer.trim() && seenOnlyThoughts()) {
+                    seenThinking = true;
+                    if (sent) emit('token', { tag, text: '', thinking: true, restart: true });
+                    sent = '';
+                    await attempt(false, () => st().generate('regenerate'));
+                    // Twice the same: in a text it may simply be how the character writes.
+                    if (guess === 'text' && !answer.trim() && gotReply()) answer = split(st().chat[st().chat.length - 1].mes).answer;
+                }
             } catch (e) {
                 failure = e;
+                await settle();
             }
-            // A stopped or streaming reply can still be settling when generate() returns.
-            for (let i = 0; i < 40 && document.body.dataset.generating === 'true'; i++) await sleep(100);
             eventSource.removeListener(eventTypes.STREAM_TOKEN_RECEIVED, onToken);
+            const got = started && gotReply();
+            const onlyThoughts = got && !answer.trim() && seenOnlyThoughts();
+            if (onlyThoughts) {
+                await st().deleteLastMessage();
+                await st().saveChat();
+            }
+            const wasStopped = stopped;
             running = null;
             giveUp = null;
-            const now = st().chat;
-            const last = now[now.length - 1];
-            const got = started && last && !last.is_user && !last.is_system && now.length > before - (isRedo ? 1 : 0);
-            if (got) emit('done', { tag, index: now.length - 1, text: st().substituteParams(String(last.mes || '')) });
+            if (got && !onlyThoughts) emit('done', { tag, index: st().chat.length - 1, text: st().substituteParams(answer) });
+            else if (onlyThoughts) emit('failed', { tag, error: wasStopped ? 'Stopped while they were still thinking.' : 'The model only wrote its thinking, not an answer. Try again, or raise Response Length in the full SillyTavern.' });
             else emit('failed', { tag, unsent: !started, error: lastProblem || failure?.message || 'No reply came back from the model.' });
         })();
         return running;
+    }
+
+    /** The last message holds thinking but nothing the character says. */
+    function seenOnlyThoughts() {
+        const m = st().chat[st().chat.length - 1];
+        return !!(String(m?.mes || '').replace(/^\.\.\.$/, '').trim() || m?.extra?.reasoning);
     }
 
     // ---- what the phone screen can ask for ---------------------------------
@@ -258,18 +437,18 @@
             return readChat(limit);
         },
 
-        async send({ tag, text }) {
+        async send({ tag, text, think }) {
             await stopNow();
             write(tag, async () => {
                 setBox(text || '');
                 await st().generate('normal');
-            });
+            }, { think });
             return {};
         },
 
-        async again({ tag }) {
+        async again({ tag, think }) {
             await stopNow();
-            write(tag, () => st().generate('regenerate'), true);
+            write(tag, () => st().generate('regenerate'), { isRedo: true, think });
             return {};
         },
 
@@ -305,10 +484,8 @@
             const c = st();
             const flag = streamingFlag();
             if (on) {
-                if (!inCall && flag) {
-                    streamingBefore = flag[0][flag[1]];
-                    flag[0][flag[1]] = true; // replies can be spoken while they are still being written
-                }
+                // Streaming lets replies be spoken while they are still being written.
+                if (!inCall && flag) giveBack = lend(flag[0], flag[1], true);
                 inCall = true;
                 c.setExtensionPrompt(CALL_KEY, CALL_PROMPT + (hello ? HELLO : ''), 1, 0, false, 0);
                 return {};
@@ -316,8 +493,8 @@
             if (!inCall) return {};
             inCall = false;
             await stopNow();
-            if (flag && streamingBefore !== null) flag[0][flag[1]] = streamingBefore;
-            streamingBefore = null;
+            giveBack?.();
+            giveBack = null;
             // For one reply, remind the model that the call is over so it drops the phone style.
             c.setExtensionPrompt(CALL_KEY, AFTER_CALL, 1, 0, false, 0);
             const clear = () => {

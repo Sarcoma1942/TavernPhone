@@ -81,6 +81,7 @@ h2 { flex: 1; font-size: 19px; font-weight: 600; overflow: hidden; text-overflow
 .form output { float: right; color: var(--soft); font-weight: 400; }
 .form .tick { display: flex; gap: 12px; align-items: center; }
 .tick input { width: 22px; height: 22px; accent-color: var(--amber); }
+.form .under { margin-top: -6px; }
 .form details label { margin-top: 14px; }
 .form summary { color: var(--soft); padding: 6px 0; }
 .wide { padding: 14px; border-radius: 26px; background: var(--amber); color: var(--amber-ink); font-weight: 700; }

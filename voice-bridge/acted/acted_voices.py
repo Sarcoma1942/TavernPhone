@@ -13,6 +13,10 @@ card happens on one thread, in the order asked.
   POST /try     {who}                   makes up a voice from a description -> {draft, pcm}
   POST /keep    {draft, name}           saves it -> {voice_id}
   POST /forget  {voice}                 deletes a voice
+  POST /prepare {voice}                 gets the right model onto the graphics card before a call -> {seconds}
+
+A voice with "words" in its voice.json is a copy: another Qwen model performs like the clip in its sample.wav,
+snarls and all, and needs to know what the clip says. Both models don't fit on an 8 GB card, so they take turns.
 
 Sound is 16-bit mono at 24 kHz, sent as base64.
 """
@@ -20,6 +24,7 @@ Sound is 16-bit mono at 24 kHz, sent as base64.
 import base64
 import contextlib
 import faulthandler
+import gc
 import json
 import logging
 import os
@@ -64,6 +69,9 @@ MONSTER_SAMPLE = ("Oi! You there. What are you looking at? I have been waiting a
 MONSTER_SAMPLE_FEELING = "Growling low, rough and threatening, loud and full of contempt"
 MONSTER_SHOW_OFF = "Ha ha ha! Now that is more like it! Come here, you little runt. I am going to smash you to bits!"
 MONSTER_SHOW_OFF_FEELING = "Roaring with savage glee, bellowing at the top of the lungs"
+COPIER = MODELS / "qwen-copier"
+NO_COPIER = "This voice needs the copying model. See \"Copying a performance\" in the README."
+IDLE = 600          # seconds without a line before the described voices get the graphics card back
 UNDIRECTED = "With strong, genuine feeling that fits the words, lively and full of changes"
 
 
@@ -162,6 +170,8 @@ class Models:
         if self.device == "cpu":
             raise RuntimeError("the graphics card isn't available")
         self.known = {}         # voice -> what the converter needs to know about it
+        self.prompts = {}       # copied voice -> what Qwen needs to know about it
+        self.copying = False    # which of the two Qwen models is on the graphics card
         step("reading Qwen from the disk")
         with quiet():
             self.qwen = self.load_qwen()
@@ -173,9 +183,40 @@ class Models:
                 self.converter = self.load_converter()
         torch.cuda.empty_cache()
 
-    def load_qwen(self):
+    def load_qwen(self, copying=False):
         from faster_qwen3_tts import FasterQwen3TTS
-        return FasterQwen3TTS.from_pretrained(str(MODELS / "qwen"), max_seq_len=1024)
+        return FasterQwen3TTS.from_pretrained(str(COPIER if copying else MODELS / "qwen"), max_seq_len=1024)
+
+    def set_for(self, voice):
+        """Whether the model this voice needs is the one on the graphics card. No voice = one made from a description."""
+        copy = bool(voice and voice["words"])
+        return self.qwen is not None and self.copying == copy and (not copy or voice["id"] in self.prompts)
+
+    def switch(self, voice):
+        """Swaps the two Qwen models over."""
+        copy = bool(voice and voice["words"])
+        if copy and not COPIER.is_dir():
+            raise RuntimeError(NO_COPIER)
+        self.qwen = None
+        self.prompts = {}
+        gc.collect()
+        self.torch.cuda.empty_cache()
+        with quiet():
+            qwen = self.load_qwen(copy)
+            if copy:
+                self.prompts[voice["id"]] = self.study(qwen, voice)
+            self.slim(qwen)
+        self.qwen, self.copying = qwen, copy
+        gc.collect()
+        self.torch.cuda.empty_cache()
+        # The first line is always slow, so get it out of the way.
+        warm = "Right, let me warm up my voice."
+        for _ in self.copy(voice, "", warm) if copy else self.speak("A calm woman", "relaxed", warm, 7):
+            pass
+
+    def study(self, qwen, voice):
+        with self.torch.inference_mode():
+            return qwen.model.create_voice_clone_prompt(ref_audio=str(VOICES / voice["id"] / "sample.wav"), ref_text=voice["words"])
 
     def load_converter(self):
         from chatterbox.models.s3gen import S3Gen
@@ -194,15 +235,29 @@ class Models:
         tokenizer = inner.speech_tokenizer.model
         if getattr(tokenizer, "encoder", None) is not None:
             tokenizer.encoder = None
+        if getattr(inner, "speaker_encoder", None) is not None:
+            inner.speaker_encoder = None
 
     def speak(self, who, direction, text, seed, style=STYLE):
         """Yields sound as it is made."""
-        words = len(text.split())
-        longest = int(FRAMES * min(45, 5 + words * 0.9))        # it can ramble on, so give it an end
         instruct = f"{who.strip().rstrip('.')}. {style}{direction.strip().rstrip('.')}."
         self.torch.manual_seed(seed)
-        made = self.qwen.generate_voice_design_streaming(text=text, language="English", instruct=instruct,
-                                                         max_new_tokens=longest, chunk_size=6)
+        return self.stream(self.qwen.generate_voice_design_streaming(text=text, language="English", instruct=instruct,
+                                                                     max_new_tokens=self.longest(text), chunk_size=6))
+
+    def copy(self, voice, direction, text):
+        """The same for a copied voice, which already knows how it sounds and acts."""
+        self.torch.manual_seed(voice["seed"])
+        return self.stream(self.qwen.generate_voice_clone_streaming(
+            text=text, language="English", voice_clone_prompt=self.prompts[voice["id"]], ref_text=voice["words"],
+            instruct=direction.strip() or None, max_new_tokens=self.longest(text), chunk_size=6))
+
+    @staticmethod
+    def longest(text):
+        return int(FRAMES * min(45, 5 + len(text.split()) * 0.9))       # it can ramble on, so give it an end
+
+    @staticmethod
+    def stream(made):
         try:
             while True:
                 with quiet():
@@ -333,7 +388,12 @@ class Studio:
         except (OSError, ValueError, KeyError) as e:
             print(f"  The ready-made voices couldn't be added: {e}", flush=True)
         while True:
-            task = self.queue.get()
+            try:
+                task = self.queue.get(timeout=IDLE)
+            except queue.Empty:
+                if self.models.set_for(None):
+                    continue
+                task = self.get_set         # nobody has used the copied voice for a while
             self.busy = time.time()
             try:
                 task()
@@ -370,6 +430,36 @@ class Studio:
             return "the graphics card is full (try \"Make room on the graphics card.bat\")"
         return str(e) or type(e).__name__
 
+    def get_set(self, voice=None):
+        if self.models.set_for(voice):
+            return
+        began = time.time()
+        print(f"  {time.strftime('%H:%M:%S')} Swapping models for {voice['name'] if voice else 'the described voices'}...", flush=True)
+        self.models.switch(voice)
+        left = free_gb()
+        self.busy = time.time()
+        print(f"  Swapped in {time.time() - began:.1f}s" + (f", {left} GB of graphics memory left" if left is not None else ""), flush=True)
+
+    def prepare(self, vid):
+        """Waits until this voice could speak straight away."""
+        self.need_ready()
+        voice = self.voice(vid)
+        began, done, result = time.time(), threading.Event(), {}
+
+        def make():
+            try:
+                self.get_set(voice)
+            except Exception as e:
+                result["error"] = self.plain(e)
+                raise
+            finally:
+                done.set()
+
+        self.queue.put(make)
+        if not done.wait(60) or result:
+            raise RuntimeError(result.get("error", "The laptop is busy. Try again in a moment."))
+        return {"seconds": round(time.time() - began, 1)}
+
     def run(self, job):
         """Speaks one line, a phrase at a time."""
         import numpy as np
@@ -377,6 +467,7 @@ class Studio:
             return job.finish("failed", "stopped")
         try:
             voice = self.voice(job.voice)
+            self.get_set(voice)
             began, first, length = time.time(), None, 0.0
             phrases = Phrases()
             before = None
@@ -385,14 +476,20 @@ class Studio:
                 nonlocal first, length, before
                 if not len(sound):
                     return
-                job.add(to_pcm(creature(self.models.pin(sound, voice["id"], before), voice["monster"])))
+                if not voice["words"]:      # a copied voice is already the same every time
+                    sound = self.models.pin(sound, voice["id"], before)
+                job.add(to_pcm(creature(sound, voice["monster"])))
                 before = (sound if before is None else np.concatenate([before, sound]))[-4 * RATE:]
                 self.busy = time.time()
                 first = first or time.time() - began
                 length += len(sound) / RATE
 
-            for sound in self.models.speak(voice["who"], job.direction or UNDIRECTED, job.text, voice["seed"],
-                                           MONSTER_STYLE if voice["monster"] else STYLE):
+            if voice["words"]:
+                made = self.models.copy(voice, job.direction if voice["directed"] else "", job.text)
+            else:
+                made = self.models.speak(voice["who"], job.direction or UNDIRECTED, job.text, voice["seed"],
+                                         MONSTER_STYLE if voice["monster"] else STYLE)
+            for sound in made:
                 if job.stopped or time.time() - job.asked > 30:
                     return job.finish("failed", "stopped")
                 for phrase in phrases.add(sound):
@@ -411,7 +508,8 @@ class Studio:
 
     def start(self, voice, text, direction):
         self.need_ready()
-        self.voice(voice)
+        if self.voice(voice)["words"] and not COPIER.is_dir():
+            raise RuntimeError(NO_COPIER)
         for old in [j for j in self.jobs.values() if time.time() - j.asked > 180]:
             self.jobs.pop(old.id, None)
         job = Job(voice, text, direction)
@@ -445,7 +543,8 @@ class Studio:
             with contextlib.suppress(OSError, ValueError, KeyError):
                 v = json.loads(f.read_text(encoding="utf-8"))
                 found.append({"id": f.parent.name, "name": v["name"], "who": v["who"], "seed": int(v.get("seed", 7)),
-                              "monster": level(v.get("monster"))})
+                              "monster": level(v.get("monster")), "words": str(v.get("words") or ""),
+                              "directed": v.get("directed") is True})
         return sorted(found, key=lambda v: v["name"].lower())
 
     def voice(self, vid):
@@ -503,6 +602,7 @@ class Studio:
     def perform(self, who, seed, monster):
         """A calm line to hold the voice to, and a lively one to show it off."""
         import numpy as np
+        self.get_set()
         lines = ((MONSTER_SAMPLE_FEELING, MONSTER_SAMPLE), (MONSTER_SHOW_OFF_FEELING, MONSTER_SHOW_OFF)) if monster else (
             (SAMPLE_FEELING, SAMPLE), (SHOW_OFF_FEELING, SHOW_OFF))
         style = MONSTER_STYLE if monster else STYLE
@@ -570,11 +670,11 @@ def creature(sound, much):
     return effect.creature(sound, much, RATE)
 
 
-def add_voice(vid, name, who, seed, pcm, monster=0):
+def add_voice(vid, name, who, seed, pcm, monster=0, **more):
     folder = VOICES / vid
     folder.mkdir(parents=True, exist_ok=True)
     write_wav(folder / "sample.wav", pcm)
-    (folder / "voice.json").write_text(json.dumps({"name": name, "who": who, "seed": seed, "monster": monster}, indent=2), encoding="utf-8")
+    (folder / "voice.json").write_text(json.dumps({"name": name, "who": who, "seed": seed, "monster": monster, **more}, indent=2), encoding="utf-8")
 
 
 def serve(studio, port=PORT):
@@ -615,6 +715,7 @@ def serve(studio, port=PORT):
                     "/monster": lambda: studio.monster(d.get("monster"), str(d.get("draft") or ""), str(d.get("voice") or "")),
                     "/keep": lambda: studio.keep(d["draft"], d.get("name") or ""),
                     "/forget": lambda: studio.forget(d["voice"]),
+                    "/prepare": lambda: studio.prepare(d["voice"]),
                 }[self.path]()
             self.answer(make)
 
@@ -666,6 +767,34 @@ def fetch(trial):
     print("  Done.")
 
 
+def copy_performance(name, folder, who):
+    """
+    Adds a voice that performs like the clips in a folder. clips.json there says what is said in each one, word
+    for word: {"first.mp3": "Wake up! It's time to go!"}. They are used in that order.
+    """
+    import librosa
+    import numpy as np
+    from huggingface_hub import snapshot_download
+    words = json.loads((folder / "clips.json").read_text(encoding="utf-8"))
+    if not all(w.strip() for w in words.values()):
+        raise SystemExit("  clips.json has to say what is said in every clip.")
+    parts = []
+    for file in words:
+        x, _ = librosa.load(folder / file, sr=RATE, mono=True)
+        x, _ = librosa.effects.trim(x, top_db=32)
+        parts += [x * 0.9 / abs(x).max(), np.zeros(int(RATE * 0.35), dtype=np.float32)]
+    parts[-1] = np.zeros(RATE // 2, dtype=np.float32)       # ends quietly, or its last sound leaks into every line
+    sound = np.concatenate(parts)
+    if not 3 <= len(sound) / RATE <= 30:
+        raise SystemExit("  The clips need to add up to between 3 and 30 seconds.")
+    if not (COPIER / "speech_tokenizer" / "model.safetensors").is_file():
+        print("  Downloading the copying model (about 5 GB)...")
+        snapshot_download("Qwen/Qwen3-TTS-12Hz-1.7B-Base", local_dir=COPIER)
+    vid = (re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:30] or "voice") + "-copy"
+    add_voice(vid, name, who, 7, to_pcm(sound), words=" ".join(w.strip() for w in words.values()))
+    print(f"  Added \"{name}\", from {len(sound) / RATE:.0f} seconds of clips.")
+
+
 def stop_with(pid):
     """
     Waits for Voice Bridge to close, however that happens, then stops too. (Waiting on a pipe from it
@@ -691,6 +820,10 @@ def main():
     logging.disable(logging.WARNING)
     if "--fetch" in sys.argv:
         fetch(Path(sys.argv[sys.argv.index("--fetch") + 1]))
+        return
+    if "--copy" in sys.argv:
+        name, folder, who = sys.argv[sys.argv.index("--copy") + 1:][:3]
+        copy_performance(name, Path(folder), who)
         return
     if "--with-bridge" in sys.argv:
         pid = int(sys.argv[sys.argv.index("--with-bridge") + 1])

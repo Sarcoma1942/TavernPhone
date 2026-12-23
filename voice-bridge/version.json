@@ -1,12 +1,12 @@
 {
-  "version": 7,
-  "notes": "Copy a voice from a clip, a Monster effect, and three ready-made orcs.",
+  "version": 8,
+  "notes": "Copy how someone performs, not only how they sound, with a second voice model that takes turns with the first.",
   "files": {
     "Make room on the graphics card.bat": "0f5ac08c07c0a6d613a42e25e3fde83df2d4d84dda419eb9ed9ce9d4092f13f1",
-    "README.md": "e2d7e4dce8aa61ec465053412fb09fde653308bbabdaa78dc72cfdc2e765cb22",
+    "README.md": "fa58b5c2522e4a39f5626a57009f469a7ba119cfff455fe05c0a6f588a117ada",
     "Set up acted voices.bat": "0a95b4f6f7009408c398e2822467c5b8e44c7c47d80898aaf00cda3699c854ee",
     "Start Voice Bridge.bat": "a49749c1159ee6261d361f700c78fb99738f1abe1fc718584fa7b6def5b19d6f",
-    "acted/acted_voices.py": "2aff03e8a9a6ff477b4fb8aff036cceb2b86d07d81b5e27605f050fe3f326bf5",
+    "acted/acted_voices.py": "ba7718b938d99c1f22ea07fe0a9d9a0a6ab5bdeab64ab8d33c6b29427524f31b",
     "acted/creature.py": "673fc4092b8038b77feb9e72081b624f8e2207115f2f2b180fdfbbc065e41f42",
     "acted/ready-made.json": "5bcc5fde251256e4469c8046fcb96cf781ac6f784d77d4a420e1ea77bad01667",
     "acted/requirements.txt": "5346947d57e06171eddb6dc0f134cbb52a65c3423dd505622e7de44ab4c30a44",
@@ -16,6 +16,6 @@
     "run.bat": "9cf41a674b5c623dac0c3f10cf2d8902a2044cff16ba64b01b9c8fcd757bf553",
     "settings (example).bat": "da5fc865c7251cf5e910b206c3c35261d30447eed71da342f74f2b4fc22cd7b8",
     "update.py": "d499018d0376d5addd186f71c3b2fa7b8dd92322a9bafe082938b608b19b0435",
-    "voice_bridge.py": "95d8e3974820c56c1b362fa69831b8cc631e4fa03f97aa9f38188b41fac3d7b9"
+    "voice_bridge.py": "d0f8d273c65e8ba052919b869c321618158bd4730579e1eb02d12f07a6f5789c"
   }
 }

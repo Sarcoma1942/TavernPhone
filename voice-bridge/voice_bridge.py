@@ -410,6 +410,10 @@ def build_app(device):
         return passed_on("/try", {"who": body.get("who") or "", "clip": body.get("clip") or "", "monster": body.get("monster") or 0},
                          timeout=100)
 
+    @app.post("/v1/acted/prepare")
+    def acted_prepare(body: dict = Body(...)):
+        return passed_on("/prepare", {"voice": str(body.get("voice_id") or "").removeprefix(acted.PREFIX)}, timeout=70)
+
     @app.post("/v1/acted/monster")
     def acted_monster(body: dict = Body(...)):
         return passed_on("/monster", {"monster": body.get("monster") or 0, "draft": body.get("draft") or "",

@@ -32,6 +32,17 @@ Then in Tavern Phone (1.6 or later), open a character, tap the three dots, **Cho
 
 To copy a voice, choose **Copy a voice from a sound clip** instead (Tavern Phone 1.8 or later). Pick a clip with one person talking for 5 to 10 seconds, without music, and describe how they talk. The clip gives the voice its sound; the description gives it its accent and manner. Only copy voices you have permission to use.
 
+### Copying a performance
+
+The app copies how someone *sounds*. To copy how they *perform* as well, snarls and all, use a second model on your laptop:
+
+1. Put a few short clips in a folder, 5 to 25 seconds altogether, with a `clips.json` that says exactly what is said in each: `{"wake-up.mp3": "Wake up! It's time to go!"}`
+2. Close Voice Bridge, open a Command Prompt in its folder, and run
+   `acted\files\venv\Scripts\python.exe acted\acted_voices.py --copy "Orc" "C:\path\to\clips" "A huge, brutish man"`
+   The first time downloads about 5 GB.
+
+This model takes turns with the usual one, because both don't fit on an 8 GB graphics card. The phone rings a few seconds longer while they swap. The voice sticks to the way the clips perform. To have it follow your model's directions as well, put `"directed": true` in its `voice.json`.
+
 For orcs, trolls and the like, slide **Monster** up. It makes a voice deeper, with a bigger throat and a growl. Three orcs come ready made, and are finished on your laptop the first time the acted voices load.
 
 Your voices are kept in `acted\voices`. Copy that folder somewhere if you want a backup.

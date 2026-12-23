@@ -89,7 +89,7 @@
     // ---- the call ------------------------------------------------------------
 
     class Call {
-        /** @param {{name:string, avatar:string, voice:string, onChange:Function, onEnd:Function}} o */
+        /** @param {{name:string, avatar:string, voice:string, forget:boolean, onChange:Function, onEnd:Function}} o */
         constructor(o) {
             Object.assign(this, o);
             const s = window.Settings.get();
@@ -117,6 +117,8 @@
             this.starting = Promise.resolve();
             this.forgetful = false;  // answering without the memory search
             this.slow = 0;           // times an acted voice kept us waiting too long
+            this.early = null;       // words heard up to a short pause, being worked out
+            this.hearing = false;
             this.stage = 'gathering';
             this.stageAt = 0;
             this.spokenLately = '';
@@ -181,7 +183,7 @@
             };
             this.enter('gathering');
             if (!this.ringing) this.set({ phase: 'thinking', caption: '' });
-            window.Engine.ask('send', { tag, text, think: this.think }).catch((e) => {
+            window.Engine.ask('send', { tag, text, think: this.think, forget: this.forget }).catch((e) => {
                 if (this.reply?.tag !== tag) return;
                 this.reply = null;
                 this.trouble(e.message);
@@ -471,9 +473,11 @@
             if (h.started && speaking) window.Phone.duck(true);
             // About a third of a second of real talking (a little more in company): stop and listen.
             if (speaking && !this.held && h.voicedMs >= (this.ear.onlyMe ? 440 : 320)) this.hold();
+            if (h.maybe) this.hearEarly(h.maybe);
             if (h.finished) {
                 window.Phone.duck(false);
-                this.heard(h.finished, h.spokeMs);
+                this.heard(h.finished, h.spokeMs, h.asBefore ? this.early : null);
+                this.early = null;
             }
         }
 
@@ -548,11 +552,19 @@
             this.set({ phase: this.reply ? 'speaking' : 'listening' });
         }
 
-        async heard(pcm, ms) {
+        /** Starts working out the words at the first short pause, so that they're ready if it was the end. */
+        hearEarly(pcm) {
+            this.early = null;
+            if (this.hearing) return;        // one at a time, or the real one would have to queue
+            this.hearing = true;
+            this.early = Voice.hear(pcm, [this.name]).catch(() => null).finally(() => { this.hearing = false; });
+        }
+
+        async heard(pcm, ms, early) {
             this.transcribing++;
             let text = '';
             try {
-                text = await Voice.hear(pcm, [this.name]);
+                text = (await early) ?? await Voice.hear(pcm, [this.name]);
             } catch (e) {
                 this.set({ problem: e.message });
             }

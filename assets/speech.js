@@ -32,7 +32,7 @@
         /** acted = longer pieces, because a voice acts a few sentences together much better than one at a time */
         constructor(name, acted = false) {
             this.name = name;
-            this.least = acted ? [60, 140] : [2, 20];      // letters in the first piece, and in later ones
+            this.least = acted ? [40, 140] : [2, 20];      // letters in the first piece, and in later ones
             this.acted = acted;
             this.at = 0;      // how far into the written text has been handed out
             this.count = 0;
@@ -140,6 +140,7 @@
             this.mine = this.learned = mine;               // your usual loudness in dB, null until known
             this.setOnlyMe(onlyMe);
             this.pauseMs = pauseMs;
+            this.maybeMs = 240;                            // a pause this long may turn out to be the end
             this.room = -60;
             this.guarded = false;                          // true while the character is speaking
             this.reset();
@@ -179,6 +180,7 @@
             this.quiet = 0;
             this.recent = [];
             this.take = null;
+            this.maybe = false;
             this.voicedTotal = 0;
             this.power = 0;
             this.peak = -200;
@@ -186,7 +188,8 @@
 
         /**
          * @param {Int16Array} pcm one frame at 16 kHz
-         * @returns {{db:number, started?:boolean, voicedMs:number, finished?:Int16Array}}
+         * @returns {{db:number, started?:boolean, voicedMs:number, maybe?:Int16Array, finished?:Int16Array, asBefore?:boolean}}
+         * maybe = everything said up to a pause that may be the end; asBefore = it was, and nothing was said after it
          */
         hear(pcm) {
             const ms = (pcm.length / RATE) * 1000;
@@ -231,9 +234,17 @@
                 } else {
                     this.quiet += ms;
                 }
+                if (loud) {
+                    this.maybe = false;
+                } else if (!this.maybe && this.quiet >= this.maybeMs && this.quiet < this.pauseMs) {
+                    this.maybe = true;
+                    out.maybe = join(this.take);
+                }
                 if (this.quiet >= this.pauseMs || this.take.length * ms > 30000) {
                     out.finished = join(this.take);
                     out.spokeMs = this.voicedTotal;
+                    out.asBefore = this.maybe;
+                    this.maybe = false;
                     this.talking = false;
                     this.voiced = 0;
                     this.take = null;

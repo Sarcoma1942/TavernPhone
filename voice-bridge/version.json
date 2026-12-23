@@ -1,12 +1,12 @@
 {
-  "version": 5,
-  "notes": "The window now shows when each thing was heard and said.",
+  "version": 6,
+  "notes": "Acted voices start speaking sooner.",
   "files": {
     "Make room on the graphics card.bat": "0f5ac08c07c0a6d613a42e25e3fde83df2d4d84dda419eb9ed9ce9d4092f13f1",
     "README.md": "21000a94a8eeb3212dc12e65cbf3fbf6bef464e838262a5e4e5d7457beb52bad",
     "Set up acted voices.bat": "0a95b4f6f7009408c398e2822467c5b8e44c7c47d80898aaf00cda3699c854ee",
     "Start Voice Bridge.bat": "a49749c1159ee6261d361f700c78fb99738f1abe1fc718584fa7b6def5b19d6f",
-    "acted/acted_voices.py": "f96f0dec055ad33b63fbe584a04b8f94a072cd11937ee7232a36668db48e3c27",
+    "acted/acted_voices.py": "4d223ad70be5659eeb1ec7042e3ebdbe02342b39cec3f32ef7d711bd9f8221fe",
     "acted/requirements.txt": "5346947d57e06171eddb6dc0f134cbb52a65c3423dd505622e7de44ab4c30a44",
     "defaults.bat": "2629f34e2f8009951425088010ad44baea1b7a6daf41d77877da1dac8c7a2a0c",
     "make_room.py": "819f44d35fb756d5583df863c806451db968e6cbc7733f3a74cea218a3a68411",

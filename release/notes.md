@@ -1,3 +1,3 @@
-- On a call, characters ask one question and then wait for your answer.
-- The end of their own voice, picked up by the microphone, no longer counts as you talking.
-- With "Think before answering on calls" switched on, a character no longer starts a reply aloud and then begins again.
+- Characters answer sooner on calls. Your words are worked out while you pause, a slow memory search no longer holds up every reply, and acted voices start on a shorter first phrase.
+- Better conversation: characters bring something of their own instead of checking on you, and don't get stuck in a worried or tearful mood.
+- New Memories switch on each person's page. Off means their texts and calls leave out what they remember from other chats. Nothing saved is deleted.

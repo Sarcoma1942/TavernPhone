@@ -101,11 +101,11 @@ class Phrases:
     STEP = RATE // 50       # 20 ms
     GAP = 5                 # quiet steps that count as a pause
 
-    def __init__(self, first=1.5, later=2.0, longest=9.0):
+    def __init__(self, sizes=(1.0, 1.4, 2.0), longest=9.0):
         import numpy as np
         self.np = np
         self.held = np.zeros(0, dtype=np.float32)
-        self.first, self.later, self.longest = first, later, longest
+        self.sizes, self.longest = sizes, longest       # seconds in the first phrase, the second, and the rest
         self.peak = 0.0
         self.count = 0
 
@@ -124,7 +124,7 @@ class Phrases:
 
     def _pause(self):
         np = self.np
-        least = self.first if self.count == 0 else self.later
+        least = self.sizes[min(self.count, len(self.sizes) - 1)]
         steps = len(self.held) // self.STEP
         if steps * 0.02 < least + self.GAP * 0.02:
             return None

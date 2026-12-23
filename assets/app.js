@@ -9,7 +9,7 @@
 
     const DEFAULTS = {
         tavern: '', voice: '', user: '', pass: '', defaultVoice: 'af_heart', speed: 1,
-        sensitivity: 60, pauseMs: 700, hello: true, thinkCalls: false, thinkTexts: true, listen: 'me', heard: {}, taught: {}, voices: {}, voiceList: [],
+        sensitivity: 60, pauseMs: 700, hello: true, thinkCalls: false, thinkTexts: true, listen: 'me', heard: {}, taught: {}, voices: {}, voiceList: [], forget: {},
     };
     const Settings = window.Settings = {
         value: Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('settings') || '{}')),
@@ -251,6 +251,7 @@
         person = p;
         $('chatsName').textContent = p.name;
         face($('chatsFace'), p.avatar);
+        $('memories').checked = !Settings.get().forget[p.avatar];
         show('chats');
         loadChats();
     }
@@ -304,6 +305,12 @@
         }
     }
 
+    $('memories').onchange = () => {
+        const forget = { ...Settings.get().forget };
+        if ($('memories').checked) delete forget[person.avatar];
+        else forget[person.avatar] = true;
+        Settings.save({ forget });
+    };
     $('newChat').onclick = () => newChat(person);
     $('chatsBack').onclick = leaveChats;
     function leaveChats() {
@@ -389,7 +396,7 @@
         setWriting(w);
         toEnd();
         setTimeout(() => { if (writing === w && !w.got && $('chatNote').hidden) note('Waking up the model. The first reply can take a minute.'); }, 8000);
-        Engine.ask(op, { ...args, tag: w.tag, think: Settings.get().thinkTexts }).catch((e) => chatSays({ ev: 'failed', tag: w.tag, unsent: true, error: e.message }));
+        Engine.ask(op, { ...args, tag: w.tag, think: Settings.get().thinkTexts, forget: !!Settings.get().forget[person.avatar] }).catch((e) => chatSays({ ev: 'failed', tag: w.tag, unsent: true, error: e.message }));
     }
 
     const minutes = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
@@ -715,7 +722,7 @@
             show('calling');
             native.startAudio(p.name);
             call = new window.Call({
-                name: p.name, avatar: p.avatar, voice: voiceOf(p),
+                name: p.name, avatar: p.avatar, voice: voiceOf(p), forget: !!Settings.get().forget[p.avatar],
                 onChange: drawCall,
                 onLearned: (mine) => Settings.save({ heard: { ...Settings.get().heard, [routeNow]: Math.round(mine) } }),
                 onTaught: (mine) => Settings.save({ taught: { ...Settings.get().taught, [routeNow]: Math.round(mine) } }),

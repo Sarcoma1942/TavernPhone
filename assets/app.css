@@ -90,6 +90,8 @@ h2 { flex: 1; font-size: 19px; font-weight: 600; overflow: hidden; text-overflow
 .form input[type=range] { width: 100%; accent-color: var(--amber); margin: 12px 0 0; }
 .form output { float: right; color: var(--soft); font-weight: 400; }
 .form .tick { display: flex; gap: 12px; align-items: center; }
+.tick.memories { display: flex; gap: 14px; align-items: center; padding: 6px 20px 12px; }
+.memories small { display: block; color: var(--soft); font-size: 13px; }
 .tick input { width: 22px; height: 22px; accent-color: var(--amber); }
 .form .under { margin-top: -6px; }
 .form details label { margin-top: 14px; }

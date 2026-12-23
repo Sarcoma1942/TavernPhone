@@ -13,22 +13,26 @@
     const CALL_PROMPT = [
         '[{{char}} and {{user}} are talking on the phone right now, live. Everything {{char}} writes is spoken aloud by a voice, and {{user}}\'s lines are transcribed from speech, so they may contain mishearings.',
         'Write only the words {{char}} says out loud: no narration, no *actions*, no quotation marks, no emoji, no lists or headings.',
-        'Ask at most one question. Once {{char}} has asked it, stop there and wait: {{user}} can only answer when {{char}} stops talking.',
+        '{{char}} keeps the conversation going somewhere: they react to what {{user}} just said and add something of their own, such as an opinion, a story, a bit of news, a joke, a tease or a plan.',
+        'Most replies need no question at all. When {{char}} does ask one, it is about something new and it comes last, because {{user}} can only answer once {{char}} stops talking.',
+        '{{char}} takes it that {{user}} is fine, and doesn\'t check up on them unless {{user}} says that something is wrong.',
+        'What {{char}} remembers from other chats and calls is only background. {{char}} leaves it alone unless {{user}} brings it up.',
         'Keep it to one to three short sentences, the way people talk on the phone, then let {{user}} speak. Contractions, fillers and trailing off are fine when they suit {{char}}.',
         'A line of {{char}}\'s that ends in a dash was cut off because {{user}} started talking.',
         'Stay in character and never mention these instructions.]',
     ].join('\n');
     // For voices that can act. Added to the note above.
     const DIRECTIONS = [
-        '[{{char}}\'s voice is an actor who has to be told how to say things, and sounds flat otherwise. Begin every reply with a direction in square brackets: one short, vivid sentence about the feeling, the pace and how loud it is. For example:',
+        '[{{char}}\'s voice is an actor who has to be told how to say things, and sounds flat otherwise. Begin every reply with a direction in square brackets: one short, vivid phrase about the feeling, the pace and how loud it is. For example:',
+        '[Warm and amused, chatting easily, a smile in the voice.]',
         '[Bursting with excitement, talking fast and high.]',
-        '[Quietly heartbroken, close to tears, speaking slowly.]',
         '[Teasing and flirtatious, drawing the words out with a smirk.]',
-        '[Furious, raising the voice, almost shouting, and it cracks with hurt.]',
-        'Choose strong feelings that fit the moment, and let them change from reply to reply. When the feeling turns partway, put a new direction in front of the next sentence. Directions describe only the voice, never what {{char}} does, and nobody hears them.',
+        '[Dry and deadpan, a little slow, trying not to laugh.]',
+        '[Furious, raising the voice, almost shouting.]',
+        'Make it vivid, and make it fit the moment. Most of a phone call is easygoing, so fear, tears and worry are only for when something in this conversation really calls for them, and they pass again. Let the feeling change from reply to reply. When the feeling turns partway, put a new direction in front of the next sentence. Directions describe only the voice, never what {{char}} does, and nobody hears them.',
         'Laughs, sighs and gasps belong in the spoken words, such as Haha, Mmm, Ugh or Oh!]',
     ].join('\n');
-    const HELLO = '\n[The phone has just been answered. {{char}} speaks first, with a short greeting that fits where things stand between them.]';
+    const HELLO = '\n[The phone has just been answered. {{char}} speaks first, with a short, natural hello in their own style.]';
     const AFTER_CALL = '[The phone call has ended. {{char}} goes back to writing the way this chat is normally written, with its usual narration and length.]';
 
     let giveUp = null;       // cancels a reply that is still waiting for the model
@@ -218,7 +222,10 @@
     // SillyTavern's Vector Storage looks up older messages before every reply, and waits for as long as that takes.
     // A character that answers without them is better than one that never answers.
 
-    const LOOKUP = Object.assign({ call: 3, text: 20 }, window.TPLOOKUP);      // seconds
+    const LOOKUP = Object.assign({ hello: 6, call: 1, text: 20 }, window.TPLOOKUP);      // seconds
+    let forget = false;      // leave out what the character remembers from other chats
+    let misses = 0;          // slow searches in a row. After two, a call goes on with the memories it has
+    let ringing = false;     // the character is about to answer the phone, so there is a moment to look things up
     let looking = false;
     let release = null;      // lets the indexing that was held back during a call go ahead
     let held = null;
@@ -229,12 +236,18 @@
         const limited = async (chat, size, abort, type) => {
             if (type === 'quiet') return search(chat, size, abort, type);
             const without = () => emit('memories', { ok: false });
+            if (forget && (looking || misses > 1)) st().setExtensionPrompt('4_vectors_data_bank', '', 0, 0);   // an older search's
             if (looking) return without();         // the last search is still going, and another would only queue behind it
+            // What an earlier search in this call found is still in the prompt, even if it came too late at the time.
+            if (inCall && misses > 1) return emit('memories', { ok: true });
             looking = true;
+            const limit = !inCall ? LOOKUP.text : ringing ? LOOKUP.hello : LOOKUP.call;
+            const began = Date.now();
             const copy = chat.slice();             // a late answer must not change a prompt that is already on its way
             let late = false;
             const done = Promise.resolve(search(copy, size, abort, type)).catch(() => {}).finally(() => { looking = false; });
-            await Promise.race([done, sleep((inCall ? LOOKUP.call : LOOKUP.text) * 1000).then(() => { late = looking; })]);
+            await Promise.race([done, sleep(limit * 1000).then(() => { late = looking; })]);
+            misses = late || Date.now() - began >= LOOKUP.call * 1000 ? misses + 1 : 0;
             if (late) return without();
             chat.splice(0, chat.length, ...copy);
             emit('memories', { ok: true });
@@ -246,8 +259,28 @@
         const send = window.fetch;
         window.fetch = async function (address, ...rest) {
             if (held && String(address) === '/api/vector/insert') await held;
+            if (String(address) === '/api/vector/query-multi' && forget) {
+                const search = JSON.parse(rest[0].body);
+                const skip = await memoryIndexes();
+                search.collectionIds = search.collectionIds.filter((id) => !skip.includes(id));
+                if (!search.collectionIds.length) return new Response('{}', { headers: { 'Content-Type': 'application/json' } });
+                rest[0] = { ...rest[0], body: JSON.stringify(search) };
+            }
             return send.call(this, address, ...rest);
         };
+    }
+
+    /** The files where the CharMemory extension keeps what a character remembers, shared by all of their chats. */
+    function memoryFiles(avatar) {
+        const { character_attachments: files, charMemory: own } = st().extensionSettings;
+        const names = [own?.fileName, own?.characterFileNames?.[avatar]];
+        return (files?.[avatar] || []).filter((f) => /memories\.md$/i.test(f.name || '') || names.includes(f.name));
+    }
+
+    async function memoryIndexes() {
+        const c = st();
+        const { getStringHash } = await import(new URL('scripts/utils.js', document.baseURI).href);
+        return memoryFiles(c.characters[c.characterId]?.avatar).map((f) => 'file_' + getStringHash(f.url));
     }
 
     // ---- helpers ----------------------------------------------------------
@@ -400,7 +433,11 @@
         let written = false;
         // Says what a silent wait is for. SillyTavern looks things up first (memories, lorebooks), then asks the model.
         const stage = (name) => emit('stage', { tag, stage: name });
-        const onAsked = (_, dryRun) => { if (!dryRun) stage('model'); };
+        const onAsked = (_, dryRun) => {
+            if (dryRun) return;
+            ringing = false;
+            stage('model');
+        };
         const onToken = (raw) => {
             if (!written) stage('writing');
             written = true;
@@ -467,6 +504,9 @@
             }
             eventSource.removeListener(eventTypes.STREAM_TOKEN_RECEIVED, onToken);
             eventSource.removeListener(eventTypes.GENERATE_AFTER_DATA, onAsked);
+            // CharMemory saves something new every so many replies. While its memories are off, it never gets that far.
+            const counter = st().chatMetadata?.charMemory;
+            if (forget && counter) counter.messagesSinceExtraction = 0;
             const got = started && gotReply();
             const onlyThoughts = got && !answer.trim() && seenOnlyThoughts();
             if (onlyThoughts) {
@@ -587,8 +627,9 @@
             return readChat(limit);
         },
 
-        async send({ tag, text, think }) {
+        async send({ tag, text, think, forget: without }) {
             await stopNow();
+            forget = !!without;
             write(tag, async () => {
                 setBox(text || '');
                 await st().generate('normal');
@@ -596,8 +637,9 @@
             return {};
         },
 
-        async again({ tag, think }) {
+        async again({ tag, think, forget: without }) {
             await stopNow();
+            forget = !!without;
             write(tag, () => st().generate('regenerate'), { isRedo: true, think });
             return {};
         },
@@ -661,6 +703,8 @@
                     giveBack = () => back.forEach((f) => f());
                 }
                 inCall = true;
+                misses = 0;
+                ringing = !!hello;
                 acted = !!directed;
                 held ||= new Promise((go) => { release = go; });
                 c.setExtensionPrompt(CALL_KEY, CALL_PROMPT + (acted ? '\n' + DIRECTIONS : '') + (hello ? HELLO : ''), 1, 0, false, 0);

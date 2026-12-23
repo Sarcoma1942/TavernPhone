@@ -1,1 +1,2 @@
-- Fixed: characters could go back to their opening hello in the middle of a call.
+- Delete a past chat: tap the bin next to it, or "Delete this chat" under its three dots. It asks first.
+- Choose which chats a character can remember: tap "Choose chats to remember" on their page and untick the ones to leave out. Nothing saved is deleted.

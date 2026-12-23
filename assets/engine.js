@@ -228,7 +228,7 @@
     // A character that answers without them is better than one that never answers.
 
     const LOOKUP = Object.assign({ hello: 6, call: 1, text: 20 }, window.TPLOOKUP);      // seconds
-    let forget = false;      // leave out what the character remembers from other chats
+    let forget = false;      // memories to leave out: true for all of them, or the names of the chats they came from
     let misses = 0;          // slow searches in a row. After two, a call goes on with the memories it has
     let ringing = false;     // the character is about to answer the phone, so there is a moment to look things up
     let looking = false;
@@ -261,18 +261,14 @@
         window.vectors_rearrangeChat = limited;
 
         // Adding new messages to the index keeps the search busy, so on a call that waits until you hang up.
+        if (window.fetch.limited) return;
         const send = window.fetch;
         window.fetch = async function (address, ...rest) {
             if (held && String(address) === '/api/vector/insert') await held;
-            if (String(address) === '/api/vector/query-multi' && forget) {
-                const search = JSON.parse(rest[0].body);
-                const skip = await memoryIndexes();
-                search.collectionIds = search.collectionIds.filter((id) => !skip.includes(id));
-                if (!search.collectionIds.length) return new Response('{}', { headers: { 'Content-Type': 'application/json' } });
-                rest[0] = { ...rest[0], body: JSON.stringify(search) };
-            }
+            if (String(address) === '/api/vector/query-multi' && forget) return searchWithout(send, address, rest[0]);
             return send.call(this, address, ...rest);
         };
+        window.fetch.limited = true;
     }
 
     /** The files where the CharMemory extension keeps what a character remembers, shared by all of their chats. */
@@ -282,10 +278,46 @@
         return (files?.[avatar] || []).filter((f) => /memories\.md$/i.test(f.name || '') || names.includes(f.name));
     }
 
-    async function memoryIndexes() {
+    /** The memories in one of those files: which chat each came from, when it was saved and its lines. */
+    async function readMemories(file) {
+        const r = await fetch(file.url, { headers: st().getRequestHeaders() });
+        if (!r.ok) throw new Error('SillyTavern couldn\'t open their memories.');
+        const plain = (x) => x.replace(/&quot;/g, '"').replace(/&#0?39;/g, '\'').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+        return [...(await r.text()).matchAll(/<memory\b([^>]*)>([\s\S]*?)<\/memory>/gi)].map(([, about, body]) => ({
+            chat: plain(/chat="([^"]*)"/.exec(about)?.[1] || ''),
+            date: plain(/date="([^"]*)"/.exec(about)?.[1] || ''),
+            lines: body.split('\n').map((x) => x.trim()).filter(Boolean),
+        }));
+    }
+
+    /** A Data Bank search that leaves out the memories the person switched off: all of them, or those from some chats. */
+    async function searchWithout(send, address, request) {
         const c = st();
         const { getStringHash } = await import(new URL('scripts/utils.js', document.baseURI).href);
-        return memoryFiles(c.characters[c.characterId]?.avatar).map((f) => 'file_' + getStringHash(f.url));
+        const files = new Map(memoryFiles(c.characters[c.characterId]?.avatar).map((f) => ['file_' + getStringHash(f.url), f]));
+        const search = JSON.parse(request.body);
+        const answer = (found) => new Response(JSON.stringify(found), { headers: { 'Content-Type': 'application/json' } });
+        const some = Array.isArray(forget) ? forget : null;
+        const wanted = search.topK;
+        if (some) search.topK = Math.min(100, wanted * 5);         // the best ones may be among those left out
+        else search.collectionIds = search.collectionIds.filter((id) => !files.has(id));
+        if (!search.collectionIds.length) return answer({});
+        const r = await send.call(window, address, { ...request, body: JSON.stringify(search) });
+        if (!some || !r.ok) return r;
+        const found = await r.json();
+        for (const id of Object.keys(found)) {
+            let items = found[id].metadata.map((m, i) => ({ m, hash: found[id].hashes[i] }));
+            if (files.has(id)) {
+                const kept = (await readMemories(files.get(id))).filter((b) => !some.includes(b.chat)).flatMap((b) => b.lines);
+                // A search result can hold memories from several chats, or start halfway through one.
+                const only = (text) => text.split('\n').filter((x) => x.trim() && kept.some((k) => k.includes(x.trim()))).join('\n');
+                items = items.map(({ m, hash }) => ({ m: { ...m, text: only(String(m.text || '')) }, hash })).filter((x) => x.m.text);
+            }
+            items = items.slice(0, wanted);
+            if (items.length) found[id] = { ...found[id], metadata: items.map((x) => x.m), hashes: items.map((x) => x.hash) };
+            else delete found[id];
+        }
+        return answer(found);
     }
 
     // ---- helpers ----------------------------------------------------------
@@ -511,7 +543,7 @@
             eventSource.removeListener(eventTypes.GENERATE_AFTER_DATA, onAsked);
             // CharMemory saves something new every so many replies. While its memories are off, it never gets that far.
             const counter = st().chatMetadata?.charMemory;
-            if (forget && counter) counter.messagesSinceExtraction = 0;
+            if (forget === true && counter) counter.messagesSinceExtraction = 0;
             const got = started && gotReply();
             const onlyThoughts = got && !answer.trim() && seenOnlyThoughts();
             if (onlyThoughts) {
@@ -634,7 +666,7 @@
 
         async send({ tag, text, think, forget: without }) {
             await stopNow();
-            forget = !!without;
+            forget = without || false;
             if (inCall && text) setCallNote(false);        // you've said something, so the hello is over
             write(tag, async () => {
                 setBox(text || '');
@@ -645,7 +677,7 @@
 
         async again({ tag, think, forget: without }) {
             await stopNow();
-            forget = !!without;
+            forget = without || false;
             write(tag, () => st().generate('regenerate'), { isRedo: true, think });
             return {};
         },
@@ -697,6 +729,34 @@
             return readChat();
         },
 
+        /** The chats a character has memories from, newest first. */
+        async memories({ avatar }) {
+            const from = new Map();
+            for (const file of memoryFiles(avatar)) {
+                for (const b of await readMemories(file)) {
+                    const one = from.get(b.chat) || { chat: b.chat, count: 0, last: 0 };
+                    one.count += b.lines.filter((x) => /^(\[.*?\]\s*)?-\s/.test(x)).length;
+                    one.last = Math.max(one.last, Date.parse(b.date.replace(' ', 'T')) || 0);
+                    from.set(b.chat, one);
+                }
+            }
+            return { from: [...from.values()].sort((a, b) => b.last - a.last) };
+        },
+
+        /** Deletes one chat for good. What was saved from it as memories stays. */
+        async remove({ avatar, file }) {
+            await stopNow();
+            const c = st();
+            const id = findCharacter(avatar);
+            const { closeCurrentChat, deleteCharacterChatByName } = await import(new URL('script.js', document.baseURI).href);
+            // SillyTavern would save an open chat again, so close it first.
+            if (String(c.characterId) === String(id) && c.getCurrentChatId() === file) await closeCurrentChat();
+            await deleteCharacterChatByName(findCharacter(avatar), file);
+            const { chats } = await ops.chats({ avatar });
+            if (chats.some((x) => x.file === file)) throw new Error('SillyTavern couldn\'t delete that chat.');
+            return {};
+        },
+
         async call({ on, hello, acted: directed }) {
             const c = st();
             const flag = streamingFlag();
@@ -739,7 +799,7 @@
 
     // Requests are handled one at a time, apart from the ones that only look.
     let line = Promise.resolve();
-    const LOOK = { status: 1, connect: 1, picture: 1, read: 1, chats: 1 };
+    const LOOK = { status: 1, connect: 1, picture: 1, read: 1, chats: 1, memories: 1 };
 
     window.__tavernPhone = {
         ask(request) {

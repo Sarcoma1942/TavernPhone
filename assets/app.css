@@ -91,6 +91,12 @@ h2 { flex: 1; font-size: 19px; font-weight: 600; overflow: hidden; text-overflow
 .form output { float: right; color: var(--soft); font-weight: 400; }
 .form .tick { display: flex; gap: 12px; align-items: center; }
 .tick.memories { display: flex; gap: 14px; align-items: center; padding: 6px 20px 12px; }
+#sheet form .tick { display: flex; gap: 14px; align-items: center; padding: 9px 4px; }
+#sheet form .tick input { width: 22px; margin: 0; padding: 0; flex: none; }
+#sheet form .tick small { display: block; font-weight: 400; color: var(--soft); }
+#sheet button.bad { color: #ffb4a8; }
+.choose { padding: 2px 20px 14px 56px; text-align: left; color: var(--amber); }
+#chatList .icon:not(.call) { color: var(--soft); }
 .memories small { display: block; color: var(--soft); font-size: 13px; }
 .tick input { width: 22px; height: 22px; accent-color: var(--amber); }
 .form .under { margin-top: -6px; }

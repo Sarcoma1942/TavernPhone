@@ -89,7 +89,7 @@
     // ---- the call ------------------------------------------------------------
 
     class Call {
-        /** @param {{name:string, avatar:string, voice:string, forget:boolean, onChange:Function, onEnd:Function}} o */
+        /** @param {{name:string, avatar:string, voice:string, forget:(boolean|string[]), onChange:Function, onEnd:Function}} o */
         constructor(o) {
             Object.assign(this, o);
             const s = window.Settings.get();

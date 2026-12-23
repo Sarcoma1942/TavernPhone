@@ -9,7 +9,7 @@
 
     const DEFAULTS = {
         tavern: '', voice: '', user: '', pass: '', defaultVoice: 'af_heart', speed: 1,
-        sensitivity: 60, pauseMs: 700, hello: true, thinkCalls: false, thinkTexts: true, listen: 'me', heard: {}, taught: {}, voices: {}, voiceList: [], forget: {},
+        sensitivity: 60, pauseMs: 700, hello: true, thinkCalls: false, thinkTexts: true, listen: 'me', heard: {}, taught: {}, voices: {}, voiceList: [], forget: {}, leaveOut: {},
     };
     const Settings = window.Settings = {
         value: Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('settings') || '{}')),
@@ -86,6 +86,7 @@
             const b = document.createElement('button');
             b.textContent = item.label;
             b.classList.toggle('on', !!item.on);
+            b.classList.toggle('bad', !!item.bad);
             b.onclick = () => { $('sheet').close(); item.go(); };
             return b;
         }));
@@ -252,6 +253,7 @@
         $('chatsName').textContent = p.name;
         face($('chatsFace'), p.avatar);
         $('memories').checked = !Settings.get().forget[p.avatar];
+        drawMemories();
         show('chats');
         loadChats();
     }
@@ -286,7 +288,12 @@
         ring.setAttribute('aria-label', 'Call in this chat');
         ring.innerHTML = '<svg><use href="#i-call"/></svg>';
         ring.onclick = () => startCall(p, c.file);
-        li.append(open, ring);
+        const more = document.createElement('button');
+        more.className = 'icon';
+        more.setAttribute('aria-label', 'Delete this chat');
+        more.innerHTML = '<svg><use href="#i-bin"/></svg>';
+        more.onclick = () => deleteChat(p, c.file, title.textContent);
+        li.append(open, more, ring);
         return li;
     }
 
@@ -310,7 +317,92 @@
         if ($('memories').checked) delete forget[person.avatar];
         else forget[person.avatar] = true;
         Settings.save({ forget });
+        drawMemories();
     };
+
+    function drawMemories() {
+        const out = (Settings.get().leaveOut[person.avatar] || []).length;
+        $('chooseMemories').hidden = !$('memories').checked;
+        $('chooseMemories').textContent = out ? `Choose chats to remember (${out} left out)` : 'Choose chats to remember';
+    }
+
+    /** What a character's texts and calls leave out: everything, or what came from some chats. */
+    function leftOut(p) {
+        const { forget, leaveOut } = Settings.get();
+        return !!forget[p.avatar] || (leaveOut[p.avatar]?.length ? leaveOut[p.avatar] : false);
+    }
+
+    /** A chat's name for a list, also when it has been deleted or renamed since. */
+    function chatTitle(p, file, chats) {
+        const c = chats.find((x) => x.file === file);
+        if (c) return c.title || (c.started ? ago(c.started, 'Started') : c.file);
+        const day = file.startsWith(p.name + ' - ') && /(\d{4})-(\d{1,2})-(\d{1,2})/.exec(file);
+        return day ? ago(+new Date(day[1], day[2] - 1, day[3], 12), 'Older chat from').replace(/ today.*/, ' today') : file || 'Unknown chat';
+    }
+
+    $('chooseMemories').onclick = async () => {
+        const p = person;
+        chatsNote('Looking at their memories…');
+        try {
+            const { from } = await Engine.ask('memories', { avatar: p.avatar });
+            const { chats } = await Engine.ask('chats', { avatar: p.avatar });
+            if (person !== p || screen !== 'chats') return;
+            chatsNote('');
+            if (!from.length) return chatsNote('Nothing has been saved to their memories yet.');
+            sheet('Which chats can they remember?', []);
+            const form = document.createElement('form');
+            const out = new Set(Settings.get().leaveOut[p.avatar] || []);
+            for (const m of from) {
+                const row = document.createElement('label');
+                row.className = 'tick';
+                const box = document.createElement('input');
+                box.type = 'checkbox';
+                box.checked = !out.has(m.chat);
+                box.onchange = () => {
+                    if (box.checked) out.delete(m.chat);
+                    else out.add(m.chat);
+                    Settings.save({ leaveOut: { ...Settings.get().leaveOut, [p.avatar]: [...out] } });
+                    drawMemories();
+                };
+                const words = document.createElement('span');
+                words.textContent = chatTitle(p, m.chat, chats);
+                const small = document.createElement('small');
+                small.textContent = m.count + (m.count === 1 ? ' memory' : ' memories');
+                words.append(small);
+                row.append(box, words);
+                form.append(row);
+            }
+            const done = document.createElement('button');
+            done.className = 'wide';
+            done.textContent = 'Done';
+            form.append(done);
+            form.onsubmit = (e) => { e.preventDefault(); $('sheet').close(); };
+            $('sheetItems').append(form);
+        } catch (e) {
+            if (person === p) chatsNote(e.message);
+        }
+    };
+
+    /** Asks first: a deleted chat can't be brought back. */
+    function deleteChat(p, file, title) {
+        if (writing) return note('Wait for the reply first.');
+        if (!Engine.ready) return (screen === 'chat' ? note : chatsNote)('Still connecting to SillyTavern.');
+        sheet(`Delete this chat? (${title}) You can't get it back.`, [
+            { label: 'Delete it', bad: true, async go() {
+                if (screen === 'chat') openChats(p);
+                chatsNote('Deleting…');
+                try {
+                    await Engine.ask('remove', { avatar: p.avatar, file });
+                    if (person !== p) return;
+                    chatsNote('');
+                    loadChats();
+                } catch (e) {
+                    if (person === p) chatsNote(e.message);
+                }
+            } },
+            { label: 'Keep it', go() {} },
+        ]);
+    }
     $('newChat').onclick = () => newChat(person);
     $('chatsBack').onclick = leaveChats;
     function leaveChats() {
@@ -396,7 +488,7 @@
         setWriting(w);
         toEnd();
         setTimeout(() => { if (writing === w && !w.got && $('chatNote').hidden) note('Waking up the model. The first reply can take a minute.'); }, 8000);
-        Engine.ask(op, { ...args, tag: w.tag, think: Settings.get().thinkTexts, forget: !!Settings.get().forget[person.avatar] }).catch((e) => chatSays({ ev: 'failed', tag: w.tag, unsent: true, error: e.message }));
+        Engine.ask(op, { ...args, tag: w.tag, think: Settings.get().thinkTexts, forget: leftOut(person) }).catch((e) => chatSays({ ev: 'failed', tag: w.tag, unsent: true, error: e.message }));
     }
 
     const minutes = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
@@ -479,6 +571,7 @@
             { label: 'Choose their voice', go: () => chooseVoice(p) },
             { label: 'Name this chat', go: () => nameChat(p) },
             { label: 'Start a new chat', go: () => newChat(p) },
+            { label: 'Delete this chat', go: () => deleteChat(p, chatFile, chatTitle(p, chatFile, [])) },
             { label: 'Open in the full SillyTavern', go: () => native.showTavern(true) },
         ]);
     };
@@ -722,7 +815,7 @@
             show('calling');
             native.startAudio(p.name);
             call = new window.Call({
-                name: p.name, avatar: p.avatar, voice: voiceOf(p), forget: !!Settings.get().forget[p.avatar],
+                name: p.name, avatar: p.avatar, voice: voiceOf(p), forget: leftOut(p),
                 onChange: drawCall,
                 onLearned: (mine) => Settings.save({ heard: { ...Settings.get().heard, [routeNow]: Math.round(mine) } }),
                 onTaught: (mine) => Settings.save({ taught: { ...Settings.get().taught, [routeNow]: Math.round(mine) } }),

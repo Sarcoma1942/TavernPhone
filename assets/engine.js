@@ -278,14 +278,56 @@
         return (files?.[avatar] || []).filter((f) => /memories\.md$/i.test(f.name || '') || names.includes(f.name));
     }
 
+    const MEMORY = /<memory\b([^>]*)>([\s\S]*?)<\/memory>/gi;
+    const unescape = (x) => x.replace(/&quot;/g, '"').replace(/&#0?39;/g, '\'').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
+    async function readFile(file) {
+        const r = await fetch(file.url, { headers: st().getRequestHeaders(), cache: 'no-store' });
+        if (!r.ok) throw new Error('SillyTavern couldn\'t open their memories. Close this app fully, open it again and try once more.');
+        return r.text();
+    }
+
+    /** Deletes the memories that came from one chat, and keeps the rest. */
+    async function dropMemories(avatar, chat) {
+        const { saveSettings } = await import(new URL('script.js', document.baseURI).href);
+        const { uploadFileAttachment, deleteFileFromServer } = await import(new URL('scripts/chats.js', document.baseURI).href);
+        const { getStringHash } = await import(new URL('scripts/utils.js', document.baseURI).href);
+        for (const file of memoryFiles(avatar)) {
+            const text = await readFile(file);
+            const left = text.replace(MEMORY, (all, about) => (unescape(/chat="([^"]*)"/.exec(about)?.[1] || '') === chat ? '' : all)).replace(/\n{3,}/g, '\n\n').trim();
+            if (left === text.trim()) continue;
+            const files = st().extensionSettings.character_attachments;
+            if (left) {
+                const data = toBase64(left);
+                // A new name, as CharMemory does it, because browsers hold on to what they read from the old one.
+                const url = await uploadFileAttachment(`${Date.now()}_${getStringHash(file.name)}.txt`, data);
+                if (!url) throw new Error('SillyTavern couldn\'t save their other memories, so nothing was deleted.');
+                files[avatar] = files[avatar].map((f) => (f === file ? { ...f, url, size: left.length, created: Date.now() } : f));
+                await saveSettings();
+                // SillyTavern open on another device still looks at the old file. It has to find the other memories there.
+                await uploadFileAttachment(file.url.split('/').pop(), data);
+            } else {
+                files[avatar] = files[avatar].filter((f) => f !== file);
+                await saveSettings();
+                await deleteFileFromServer(file.url, true);
+            }
+            await fetch('/api/vector/purge', {
+                method: 'POST', headers: st().getRequestHeaders(), body: JSON.stringify({ collectionId: 'file_' + getStringHash(file.url) }),
+            }).catch(() => {});
+        }
+    }
+
+    function toBase64(text) {
+        let s = '';
+        for (const b of new TextEncoder().encode(text)) s += String.fromCharCode(b);
+        return btoa(s);
+    }
+
     /** The memories in one of those files: which chat each came from, when it was saved and its lines. */
     async function readMemories(file) {
-        const r = await fetch(file.url, { headers: st().getRequestHeaders() });
-        if (!r.ok) throw new Error('SillyTavern couldn\'t open their memories.');
-        const plain = (x) => x.replace(/&quot;/g, '"').replace(/&#0?39;/g, '\'').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-        return [...(await r.text()).matchAll(/<memory\b([^>]*)>([\s\S]*?)<\/memory>/gi)].map(([, about, body]) => ({
-            chat: plain(/chat="([^"]*)"/.exec(about)?.[1] || ''),
-            date: plain(/date="([^"]*)"/.exec(about)?.[1] || ''),
+        return [...(await readFile(file)).matchAll(MEMORY)].map(([, about, body]) => ({
+            chat: unescape(/chat="([^"]*)"/.exec(about)?.[1] || ''),
+            date: unescape(/date="([^"]*)"/.exec(about)?.[1] || ''),
             lines: body.split('\n').map((x) => x.trim()).filter(Boolean),
         }));
     }
@@ -743,14 +785,15 @@
             return { from: [...from.values()].sort((a, b) => b.last - a.last) };
         },
 
-        /** Deletes one chat for good. What was saved from it as memories stays. */
-        async remove({ avatar, file }) {
+        /** Deletes one chat for good, and the memories saved from it if asked. */
+        async remove({ avatar, file, memories }) {
             await stopNow();
             const c = st();
             const id = findCharacter(avatar);
             const { closeCurrentChat, deleteCharacterChatByName } = await import(new URL('script.js', document.baseURI).href);
             // SillyTavern would save an open chat again, so close it first.
             if (String(c.characterId) === String(id) && c.getCurrentChatId() === file) await closeCurrentChat();
+            if (memories) await dropMemories(avatar, file);
             await deleteCharacterChatByName(findCharacter(avatar), file);
             const { chats } = await ops.chats({ avatar });
             if (chats.some((x) => x.file === file)) throw new Error('SillyTavern couldn\'t delete that chat.');

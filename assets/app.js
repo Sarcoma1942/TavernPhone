@@ -384,23 +384,44 @@
     };
 
     /** Asks first: a deleted chat can't be brought back. */
-    function deleteChat(p, file, title) {
+    async function deleteChat(p, file, title) {
         if (writing) return note('Wait for the reply first.');
         if (!Engine.ready) return (screen === 'chat' ? note : chatsNote)('Still connecting to SillyTavern.');
-        sheet(`Delete this chat? (${title}) You can't get it back.`, [
-            { label: 'Delete it', bad: true, async go() {
-                if (screen === 'chat') openChats(p);
-                chatsNote('Deleting…');
-                try {
-                    await Engine.ask('remove', { avatar: p.avatar, file });
-                    if (person !== p) return;
-                    chatsNote('');
-                    loadChats();
-                } catch (e) {
-                    if (person === p) chatsNote(e.message);
+        const from = screen;
+        let count = 0;
+        let unknown = false;
+        try {
+            count = (await Engine.ask('memories', { avatar: p.avatar })).from.find((m) => m.chat === file)?.count || 0;
+        } catch {
+            unknown = true;
+        }
+        if (person !== p || screen !== from) return;
+        const remove = async (memories) => {
+            if (screen === 'chat') openChats(p);
+            chatsNote('Deleting…');
+            try {
+                await Engine.ask('remove', { avatar: p.avatar, file, memories });
+                if (memories) {
+                    const { leaveOut } = Settings.get();
+                    Settings.save({ leaveOut: { ...leaveOut, [p.avatar]: (leaveOut[p.avatar] || []).filter((x) => x !== file) } });
                 }
-            } },
-            { label: 'Keep it', go() {} },
+                if (person !== p) return;
+                drawMemories();
+                chatsNote('');
+                loadChats();
+            } catch (e) {
+                if (person === p) chatsNote(e.message);
+            }
+        };
+        const theirs = count === 1 ? 'the memory' : `the ${count} memories`;
+        sheet(`Delete this chat? (${title}) You can't get it back.`
+            + (count ? ` ${p.name} saved ${count === 1 ? '1 memory' : count + ' memories'} from it.` : '')
+            + (unknown ? ' Their memories couldn\'t be checked, so any from this chat will stay.' : ''), [
+            ...(count ? [
+                { label: `Delete the chat and ${theirs}`, bad: true, go: () => remove(true) },
+                { label: `Delete the chat, keep ${theirs}`, bad: true, go: () => remove(false) },
+            ] : [{ label: 'Delete it', bad: true, go: () => remove(false) }]),
+            { label: 'Cancel', go() {} },
         ]);
     }
     $('newChat').onclick = () => newChat(person);

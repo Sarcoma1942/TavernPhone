@@ -5,7 +5,7 @@
     const PLAY_RATE = 24000;
 
     // How long a call puts up with silence, in seconds, before doing something about it.
-    const PATIENCE = Object.assign({ gathering: 90, model: 240, writing: 120, acted: 6, voice: 25 }, window.PATIENCE);
+    const PATIENCE = Object.assign({ gathering: 90, model: 240, writing: 120, acted: 6, voice: 25, swap: 40 }, window.PATIENCE);
 
     // ---- Voice Bridge ------------------------------------------------------
 
@@ -50,6 +50,12 @@
             const body = data ? toBase64(new TextEncoder().encode(JSON.stringify(data))) : '';
             const r = await window.Phone.http(method, this.base() + '/acted' + path, data ? 'application/json' : '', body);
             return JSON.parse(new TextDecoder().decode(r));
+        },
+
+        /** Older Voice Bridges can't do this, and a voice that isn't ready has a stand-in, so nothing here stops a call. */
+        async prepare(voice) {
+            const tooLong = new Promise((r) => setTimeout(r, PATIENCE.swap * 1000));
+            await Promise.race([this.ask('POST', '/prepare', { voice_id: voice }).catch(() => {}), tooLong]);
         },
 
         /** A whole acted line. "backup" says why, if another voice had to say it. */
@@ -134,9 +140,12 @@
             this.watch = setInterval(() => this.checkWaiting(), 500);
             this.ringing = true;
             this.playRing();
+            // Some voices need a different model on the laptop's graphics card, so swap while it rings.
+            const ready = this.acted ? Voice.prepare(this.voice) : null;
             try {
                 await Voice.voices();
                 await window.Engine.ask('connect');
+                await ready;
                 if (this.over) return;       // hung up while waiting
                 await window.Engine.ask('call', { on: true, hello: this.hello, acted: this.acted });
             } catch (e) {

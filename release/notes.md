@@ -1,4 +1,2 @@
-- Copy a voice from a sound clip: open a character, tap the three dots, "Choose their voice", then "Copy a voice from a sound clip".
-- A Monster slider when you make a voice, for orcs, trolls and the like: deeper, with a bigger throat and a growl. Voices you already made can have it too.
-- Three ready-made orcs in the list of voices.
-- For all of this, close Voice Bridge on your laptop and start it again, so that it can update itself.
+- Voices that copy a whole performance, snarls and all, are ready before the call is answered. The phone rings a few seconds longer while your laptop gets them ready.
+- Needs Voice Bridge 8 or later. Close Voice Bridge on your laptop and start it again, so that it can update itself.

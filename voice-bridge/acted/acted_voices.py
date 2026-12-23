@@ -117,11 +117,11 @@ class Phrases:
     STEP = RATE // 50       # 20 ms
     GAP = 5                 # quiet steps that count as a pause
 
-    def __init__(self, sizes=(1.0, 1.4, 2.0), longest=9.0):
+    def __init__(self, sizes=(1.0, 1.4, 2.0), longest=(9.0,)):
         import numpy as np
         self.np = np
         self.held = np.zeros(0, dtype=np.float32)
-        self.sizes, self.longest = sizes, longest       # seconds in the first phrase, the second, and the rest
+        self.sizes, self.lengths = sizes, longest       # seconds in the first phrase, the second, and the rest
         self.peak = 0.0
         self.count = 0
 
@@ -153,8 +153,9 @@ class Phrases:
             # Enough sound first, and enough of a pause to cut in the middle of.
             if run >= self.GAP and (i - run / 2) * 0.02 >= least:
                 return int(i + 1 - run // 2) * self.STEP
-        if steps * 0.02 > self.longest:        # no pause at all: the quietest moment of the last few seconds
-            tail = int(self.longest / 2 / 0.02)
+        longest = self.lengths[min(self.count, len(self.lengths) - 1)]
+        if steps * 0.02 > longest:        # no pause at all: the quietest moment of the last part
+            tail = int(longest / 2 / 0.02)
             return int(steps - tail + np.argmin(loud[-tail:])) * self.STEP
         return None
 
@@ -199,6 +200,8 @@ class Models:
             raise RuntimeError(NO_COPIER)
         self.qwen = None
         self.prompts = {}
+        if self.converter:      # copied voices don't need it, and the graphics card is tight
+            self.converter.s3gen.to("cpu" if copy else self.device)
         gc.collect()
         self.torch.cuda.empty_cache()
         with quiet():
@@ -469,7 +472,8 @@ class Studio:
             voice = self.voice(job.voice)
             self.get_set(voice)
             began, first, length = time.time(), None, 0.0
-            phrases = Phrases()
+            # A copied voice doesn't go through the converter, so it can be cut anywhere and start sooner.
+            phrases = Phrases((0.7, 1.0, 1.5), (1.2, 1.6, 2.5)) if voice["words"] else Phrases()
             before = None
 
             def give(sound):

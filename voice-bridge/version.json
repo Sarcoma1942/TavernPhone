@@ -1,12 +1,12 @@
 {
-  "version": 8,
-  "notes": "Copy how someone performs, not only how they sound, with a second voice model that takes turns with the first.",
+  "version": 9,
+  "notes": "Copied performances start talking sooner and leave more room on the graphics card.",
   "files": {
     "Make room on the graphics card.bat": "0f5ac08c07c0a6d613a42e25e3fde83df2d4d84dda419eb9ed9ce9d4092f13f1",
     "README.md": "fa58b5c2522e4a39f5626a57009f469a7ba119cfff455fe05c0a6f588a117ada",
     "Set up acted voices.bat": "0a95b4f6f7009408c398e2822467c5b8e44c7c47d80898aaf00cda3699c854ee",
     "Start Voice Bridge.bat": "a49749c1159ee6261d361f700c78fb99738f1abe1fc718584fa7b6def5b19d6f",
-    "acted/acted_voices.py": "ba7718b938d99c1f22ea07fe0a9d9a0a6ab5bdeab64ab8d33c6b29427524f31b",
+    "acted/acted_voices.py": "8d25ae0db58ce5b26e5f21f1142a12528240e30ac6b774581321ad2c0e8fc1df",
     "acted/creature.py": "673fc4092b8038b77feb9e72081b624f8e2207115f2f2b180fdfbbc065e41f42",
     "acted/ready-made.json": "5bcc5fde251256e4469c8046fcb96cf781ac6f784d77d4a420e1ea77bad01667",
     "acted/requirements.txt": "5346947d57e06171eddb6dc0f134cbb52a65c3423dd505622e7de44ab4c30a44",

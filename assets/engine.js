@@ -19,8 +19,13 @@
     ].join('\n');
     // For voices that can act. Added to the note above.
     const DIRECTIONS = [
-        '[{{char}}\'s voice is an actor who can be directed. Begin every reply with a direction in square brackets: two to ten plain words on how {{char}} feels and sounds, such as [teasing, trying not to laugh] or [frightened, whispering].',
-        'When the feeling changes partway, put a new direction in front of the next sentence. Directions describe only the voice, never what {{char}} does, and nobody hears them.]',
+        '[{{char}}\'s voice is an actor who has to be told how to say things, and sounds flat otherwise. Begin every reply with a direction in square brackets: one short, vivid sentence about the feeling, the pace and how loud it is. For example:',
+        '[Bursting with excitement, talking fast and high.]',
+        '[Quietly heartbroken, close to tears, speaking slowly.]',
+        '[Teasing and flirtatious, drawing the words out with a smirk.]',
+        '[Furious, raising the voice, almost shouting, and it cracks with hurt.]',
+        'Choose strong feelings that fit the moment, and let them change from reply to reply. When the feeling turns partway, put a new direction in front of the next sentence. Directions describe only the voice, never what {{char}} does, and nobody hears them.',
+        'Laughs, sighs and gasps belong in the spoken words, such as Haha, Mmm, Ugh or Oh!]',
     ].join('\n');
     const HELLO = '\n[The phone has just been answered. {{char}} speaks first, with a short greeting that fits where things stand between them.]';
     const AFTER_CALL = '[The phone call has ended. {{char}} goes back to writing the way this chat is normally written, with its usual narration and length.]';
@@ -163,7 +168,7 @@
     // Afterwards they are taken out, so the chat reads normally.
 
     const DIRECTED = 'tavern_phone_directed';
-    const plain = (t) => String(t).replace(/\[[^\]\n]{1,200}\](?!\()/g, ' ').replace(/[ \t]{2,}/g, ' ').replace(/^[ \t]+/gm, '').trim();
+    const plain = (t) => String(t).replace(/\[[^\]\n]{1,300}\](?!\()/g, ' ').replace(/[ \t]{2,}/g, ' ').replace(/^[ \t]+/gm, '').trim();
 
     async function markDirected(index) {
         const m = st().chat[index];
@@ -186,6 +191,42 @@
             changed = true;
         });
         if (changed) await c.saveChat();
+    }
+
+    // ---- memories ------------------------------------------------------------
+    // SillyTavern's Vector Storage looks up older messages before every reply, and waits for as long as that takes.
+    // A character that answers without them is better than one that never answers.
+
+    const LOOKUP = Object.assign({ call: 3, text: 20 }, window.TPLOOKUP);      // seconds
+    let looking = false;
+    let release = null;      // lets the indexing that was held back during a call go ahead
+    let held = null;
+
+    function limitMemories() {
+        const search = window.vectors_rearrangeChat;
+        if (typeof search !== 'function' || search.limited) return;
+        const limited = async (chat, size, abort, type) => {
+            if (type === 'quiet') return search(chat, size, abort, type);
+            const without = () => emit('memories', { ok: false });
+            if (looking) return without();         // the last search is still going, and another would only queue behind it
+            looking = true;
+            const copy = chat.slice();             // a late answer must not change a prompt that is already on its way
+            let late = false;
+            const done = Promise.resolve(search(copy, size, abort, type)).catch(() => {}).finally(() => { looking = false; });
+            await Promise.race([done, sleep((inCall ? LOOKUP.call : LOOKUP.text) * 1000).then(() => { late = looking; })]);
+            if (late) return without();
+            chat.splice(0, chat.length, ...copy);
+            emit('memories', { ok: true });
+        };
+        limited.limited = true;
+        window.vectors_rearrangeChat = limited;
+
+        // Adding new messages to the index keeps the search busy, so on a call that waits until you hang up.
+        const send = window.fetch;
+        window.fetch = async function (address, ...rest) {
+            if (held && String(address) === '/api/vector/insert') await held;
+            return send.call(this, address, ...rest);
+        };
     }
 
     // ---- helpers ----------------------------------------------------------
@@ -335,7 +376,13 @@
         const guess = inCall ? 'call' : 'text';
         let how = { open: false, guess };
         let sent = '';
+        let written = false;
+        // Says what a silent wait is for. SillyTavern looks things up first (memories, lorebooks), then asks the model.
+        const stage = (name) => emit('stage', { tag, stage: name });
+        const onAsked = (_, dryRun) => { if (!dryRun) stage('model'); };
         const onToken = (raw) => {
+            if (!written) stage('writing');
+            written = true;
             const now = split(raw, { ...how, final: false });
             if (now.thinking && !OPEN.test(String(raw)) && CLOSE.test(String(raw)) && !how.open) closesOnly = true;
             // It turned out to be thinking after some of it was already passed on.
@@ -352,9 +399,11 @@
             const last = now[now.length - 1];
             return last && !last.is_user && !last.is_system && now.length > before - (isRedo ? 1 : 0);
         };
+        limitMemories();
         lastProblem = '';
         stopped = false;
         eventSource.on(eventTypes.STREAM_TOKEN_RECEIVED, onToken);
+        eventSource.on(eventTypes.GENERATE_AFTER_DATA, onAsked);
         running = (async () => {
             let failure = null;
             let started = false;
@@ -374,6 +423,7 @@
                 await Promise.race([ensureConnected(), new Promise((_, no) => { giveUp = () => no(new Error('Stopped.')); })]);
                 giveUp = null;
                 started = true;
+                stage('gathering');
                 await attempt(think, start);
                 // Nothing but thinking came out, usually because it used up the response length. Ask for just the answer.
                 if (!stopped && gotReply() && !answer.trim() && seenOnlyThoughts()) {
@@ -389,6 +439,7 @@
                 await settle();
             }
             eventSource.removeListener(eventTypes.STREAM_TOKEN_RECEIVED, onToken);
+            eventSource.removeListener(eventTypes.GENERATE_AFTER_DATA, onAsked);
             const got = started && gotReply();
             const onlyThoughts = got && !answer.trim() && seenOnlyThoughts();
             if (onlyThoughts) {
@@ -579,6 +630,7 @@
                 if (!inCall && flag) giveBack = lend(flag[0], flag[1], true);
                 inCall = true;
                 acted = !!directed;
+                held ||= new Promise((go) => { release = go; });
                 c.setExtensionPrompt(CALL_KEY, CALL_PROMPT + (acted ? '\n' + DIRECTIONS : '') + (hello ? HELLO : ''), 1, 0, false, 0);
                 return {};
             }
@@ -588,6 +640,8 @@
             giveBack?.();
             giveBack = null;
             await clearDirections();
+            held = null;
+            release?.();
             // For one reply, remind the model that the call is over so it drops the phone style.
             c.setExtensionPrompt(CALL_KEY, AFTER_CALL, 1, 0, false, 0);
             const clear = () => {

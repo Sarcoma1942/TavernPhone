@@ -1,4 +1,3 @@
-- Make up a voice for a character by describing it. It acts: your model quietly directs how each line is said.
-- The directions never show on screen, and are taken out of the chat when you hang up.
-- If an acted voice can't speak, an ordinary one steps in and the call carries on.
-- Needs the newer Voice Bridge with acted voices set up. Your other voices work as before.
+- Make up a voice for a character by describing it. It acts: your model quietly directs how each line is said. (Needs the newer Voice Bridge with acted voices set up.)
+- Calls no longer wait for ever. They say what is taking so long, answer without older memories when the memory search is slow, and use another voice if an acted one doesn't come.
+- Low mic sensitivity is now really low, and on a call "Listen to" can learn your voice so that quieter people and the TV are ignored.

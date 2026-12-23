@@ -9,7 +9,7 @@
 
     const DEFAULTS = {
         tavern: '', voice: '', user: '', pass: '', defaultVoice: 'af_heart', speed: 1,
-        sensitivity: 60, pauseMs: 700, hello: true, thinkCalls: false, thinkTexts: true, listen: 'me', levels: {}, voices: {}, voiceList: [],
+        sensitivity: 60, pauseMs: 700, hello: true, thinkCalls: false, thinkTexts: true, listen: 'me', heard: {}, taught: {}, voices: {}, voiceList: [],
     };
     const Settings = window.Settings = {
         value: Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('settings') || '{}')),
@@ -150,7 +150,7 @@
             case 'notready':
                 linkNote('SillyTavern needs you to sign in or press something first.', true, 'Show SillyTavern', () => native.showTavern(true));
                 break;
-            case 'waking': case 'token': case 'done': case 'failed':
+            case 'waking': case 'memories': case 'stage': case 'token': case 'done': case 'failed':
                 if (call) call.engine(m);
                 else chatSays(m);
                 break;
@@ -396,11 +396,15 @@
 
     function chatSays(m) {
         const w = writing;
+        if (m.ev === 'memories') {
+            if (w && !m.ok) note('The memory search is slow, so they\'re answering without it.');
+            return;
+        }
         if (m.ev === 'waking') {
             if (w && m.seconds > 3) note('Waking up the model… ' + minutes(m.seconds));
             return;
         }
-        if (!w || m.tag !== w.tag) return;
+        if (!w || m.tag !== w.tag || m.ev === 'stage') return;
         const atEnd = $('messages').scrollHeight - $('messages').scrollTop - $('messages').clientHeight < 80;
         if (m.ev === 'failed') {
             w.el.remove();
@@ -517,9 +521,17 @@
     const voiceOf = (p) => Settings.get().voices[p.avatar] || Settings.get().defaultVoice;
 
     async function sample(voice, text) {
-        const pcm = await window.Voice.say(text, voice, Settings.get().speed);
+        let pcm;
+        if (voice.startsWith('acted:')) {
+            const said = await window.Voice.act('Oh my goodness, is that really you? Haha! I can\'t believe it. Come here, tell me everything!', voice,
+                'Thrilled and laughing with delight, talking fast and high.');
+            pcm = said.pcm;
+            if (said.backup) note('That was a stand-in, not their real voice: ' + said.backup);
+        } else {
+            pcm = await window.Voice.say(text, voice, Settings.get().speed);
+        }
         native.flush();
-        native.play(-1, toBase64(new Uint8Array(pcm.buffer)));
+        native.play(-1, toBase64(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.length * 2)));
     }
 
     const giveVoice = (p, id) => Settings.save({ voices: { ...Settings.get().voices, [p.avatar]: id } });
@@ -705,7 +717,8 @@
             call = new window.Call({
                 name: p.name, avatar: p.avatar, voice: voiceOf(p),
                 onChange: drawCall,
-                onLearned: (mine) => Settings.save({ levels: { ...Settings.get().levels, [routeNow]: Math.round(mine) } }),
+                onLearned: (mine) => Settings.save({ heard: { ...Settings.get().heard, [routeNow]: Math.round(mine) } }),
+                onTaught: (mine) => Settings.save({ taught: { ...Settings.get().taught, [routeNow]: Math.round(mine) } }),
                 onEnd: (problem) => {
                     native.stopAudio();
                     clearInterval(clock);
@@ -719,23 +732,30 @@
                 },
             });
             call.onLevel = (v) => { if (call?.phase !== 'speaking') $('halo').style.setProperty('--level', v.toFixed(2)); };
-            call.setLevel(Settings.get().levels[routeNow]);
+            call.setLevel(Settings.get().heard[routeNow], Settings.get().taught[routeNow]);
             $('callMic').textContent = '';
             clock = setInterval(() => call && drawCall(call), 1000);
             call.start();
         });
     }
 
+    /** A normal pause is just thinking. After a few seconds, say what is taking so long. */
+    function waitingFor(c) {
+        const secs = c.waited();
+        if (secs < 4) return 'Thinking';
+        return { gathering: 'Looking up memories… ', model: 'Waiting for the model… ', writing: 'Thinking… ', voice: 'Finding their voice… ' }[c.stage] + minutes(secs);
+    }
+
     function drawCall(c) {
         const secs = c.startedAt ? Math.floor((Date.now() - c.startedAt) / 1000) : 0;
         const time = c.startedAt ? Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0') : '';
         const state = {
-            ringing: c.waking > 3 ? 'Waking up their model… ' + minutes(c.waking) : 'Ringing…', listening: 'Listening', thinking: 'Thinking', speaking: 'Talking', interrupted: 'Listening',
+            ringing: c.waking > 3 ? 'Waking up their model… ' + minutes(c.waking) : 'Ringing…', listening: 'Listening', thinking: waitingFor(c), speaking: 'Talking', interrupted: 'Listening',
         }[c.phase];
         $('callState').textContent = c.muted && c.phase !== 'speaking' && !c.ringing ? time + '  Muted' : (time ? time + '  ' : '') + state;
         $('callMine').textContent = c.mine ? 'You: ' + c.mine : '';
         $('callCaption').textContent = c.caption;
-        $('callProblem').textContent = c.problem || (c.standIn ? 'Another voice is standing in: ' + c.standIn.charAt(0).toLowerCase() + c.standIn.slice(1) : '') || (c.ignoring && c.phase === 'listening' ? 'Ignoring a quieter voice. Speak up if that\'s you.' : '');
+        $('callProblem').textContent = c.problem || (c.standIn ? 'Another voice is standing in: ' + c.standIn.charAt(0).toLowerCase() + c.standIn.slice(1) : '') || (c.forgetful ? 'The memory search on your laptop is slow, so they\'re answering from recent messages only.' : '') || (c.ignoring && c.phase === 'listening' ? 'Ignoring a quieter voice. Speak up if that\'s you.' : '');
         $('listenName').textContent = { me: 'Only me', open: 'Everyone', hold: 'Hold' }[c.listen];
         $('holdTalk').hidden = c.listen !== 'hold';
         $('holdTalk').classList.toggle('on', !!c.pressed);
@@ -752,6 +772,7 @@
         sheet('Listen to', [
             { label: 'Only me: ignores people further away', on: call?.listen === 'me', go: pick('me') },
             { label: 'Everyone nearby', on: call?.listen === 'open', go: pick('open') },
+            { label: 'Only me, and learn my voice now (talk for five seconds)', go() { Settings.save({ listen: 'me' }); call?.teach(); } },
             { label: 'Me, while I hold a button', on: call?.listen === 'hold', go: pick('hold') },
         ]);
     };
@@ -778,7 +799,7 @@
         $('routeName').textContent = name;
         if (name !== routeNow) {
             routeNow = name;
-            call?.setLevel(Settings.get().levels[name]);
+            call?.setLevel(Settings.get().heard[name], Settings.get().taught[name]);
         }
         $('callRoute').dataset.current = ev.current;
     }

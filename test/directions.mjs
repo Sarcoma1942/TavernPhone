@@ -10,7 +10,11 @@ same('after the name', lines('Ann: [sad] I miss you.'), [['sad', 'I miss you.']]
 same('in the middle of a sentence', lines('Well [sighs] I suppose so. That is all there is to it.'), [['', 'Well I suppose so.'], ['sighs', 'That is all there is to it.']]);
 same('without a space', lines('[calm] Hello.[urgent] Come over here right now.'), [['calm', 'Hello.'], ['urgent', 'Come over here right now.']]);
 same('none at all', lines('Hello. This is a normal sentence with nothing.'), [['', 'Hello.'], ['', 'This is a normal sentence with nothing.']]);
-same('a bracket that never closes', lines('[oops never closed. And it goes on. ' + 'Really it does keep going here. '.repeat(5)).length > 1, true);
+same('a bracket that never closes', lines('[oops never closed. And it goes on. ' + 'Really it does keep going here. '.repeat(12)).length > 1, true);
 same('commas in a direction', lines('[teasing, warm, slow] so I was walking down the road past the old church and the bakery, and then out of nowhere comes this enormous dog that just sits on my foot.')[0], ['teasing, warm, slow', 'so I was walking down the road past the old church and the bakery,']);
 same('taken out of the text', withoutDirections('[a] Hi.\n[b] Yes [link](x) ok'), 'Hi.\nYes [link](x) ok');
+const acted = (t) => { const s = new Splitter('Ann', true), out = []; for (let i = 1; i <= t.length; i++) out.push(...s.take(t.slice(0, i), false)); out.push(...s.take(t, true)); return out.map((p) => [p.direction, p.text]); };
+same('acted: a short reply stays whole', acted('[Teasing, with a smirk.] Oh, you missed me, did you? Go on then. Say it again.'), [['Teasing, with a smirk.', 'Oh, you missed me, did you? Go on then. Say it again.']]);
+same('acted: a turn still cuts', acted('[Laughing.] Haha! Stop it. [Suddenly hushed and frightened.] Wait. Did you hear that?'), [['Laughing.', 'Haha! Stop it.'], ['Suddenly hushed and frightened.', 'Wait. Did you hear that?']]);
+same('acted: a long one starts early', acted('[Warm.] Well, let me tell you a story about the forest and the old glade. ' + 'It goes on for a while. '.repeat(4))[0][1], 'Well, let me tell you a story about the forest and the old glade.');
 console.log(fails ? 'FAILED' : 'ALL PASSED'); process.exit(fails ? 1 : 0);

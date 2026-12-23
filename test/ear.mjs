@@ -9,7 +9,7 @@ function run(you, chatter, opts, secs = 30) {
   for (let i = 0; i < n; i++) mix[i] = (Math.random() - .5) * 60;
   if (chatter) { const o = voice('and then she said that the whole thing was completely ridiculous so we went home and had dinner instead of waiting around for them all evening', 'en-us+f3', chatter); for (let i = 0; i < n; i++) mix[i] += o[i % o.length]; }
   for (const [at, db] of you) { const v = voice('Tell me what you did today please', 'en-gb', db); for (let i = 0; i < v.length; i++) mix[at * 16000 + i] += v[i]; }
-  const ear = new Ear({ sensitivity: 60, ...opts }), turns = []; let from = 0;
+  const ear = new Ear({ sensitivity: 60, ...opts }), turns = []; if (opts.taught) ear.teach(Int16Array.from(voice('Hello there, how are you today, this is how I talk', 'en-gb', opts.taught))); let from = 0;
   for (let f = 0; f + 320 <= n; f += 320) { const h = ear.hear(Int16Array.from(mix.subarray(f, f + 320), (x) => Math.max(-32768, Math.min(32767, x)))); if (h.started) from = f / 16000; if (h.finished) { turns.push([+from.toFixed(1), +(f / 16000).toFixed(1)]); if (opts.learnAll !== false) ear.learn(h.finished); } }
   return turns;
 }
@@ -22,4 +22,9 @@ t = run([], -34, { onlyMe: true, mine: known }, 60); ok('only others, for a minu
 t = run([[3, -26], [12, -25], [22, -26]], -40, { onlyMe: true, mine: known }); ok('me speaking more softly', near(t, [3, 12, 22]), show(t));
 t = run([[8, -20], [18, -20], [26, -20]], -36, { onlyMe: true, mine: null }); ok('first ever call in company', t.length === 3 && t.every((x, i) => Math.abs(x[1] - [10.4, 20.4, 28.4][i]) < 1), show(t));
 t = run([[8, -20], [18, -20]], -27, { onlyMe: true, mine: known }); console.log('someone right beside me (-27):', show(t));
+for (const c of [-45, -36, -30]) for (const onlyMe of [true, false]) { t = run([], c, { onlyMe, mine: null, sensitivity: 0 }, 60); ok(`sensitivity 0, television at ${c}, ${onlyMe ? 'only me' : 'everyone'}`, t.length === 0, show(t)); }
+t = run([[3, -17], [12, -17], [22, -17]], -34, { onlyMe: true, mine: null, sensitivity: 0 }); ok('sensitivity 0 still hears me close up', near(t, [3, 12, 22]), show(t));
+t = run([[3, -20], [12, -20], [22, -20]], -32, { onlyMe: true, taught: -20 }); ok('taught my voice, television on', near(t, [3, 12, 22]), show(t));
+t = run([[3, -17], [12, -17], [22, -17]], -25, { onlyMe: true, taught: -17, sensitivity: 10 }); ok('taught, television loud, sensitivity low', near(t, [3, 12, 22]), show(t));
+t = run([[70, -20], [80, -20]], -33, { onlyMe: true, taught: -20 }, 90); ok('taught, a minute of television first', near(t, [70, 80]), show(t));
 console.log(fails ? 'FAILED' : 'ALL PASSED'); process.exit(fails ? 1 : 0);

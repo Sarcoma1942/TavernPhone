@@ -4,6 +4,9 @@
     const { Splitter, isEcho, isNoise, Ear, join, wav, toBase64, fromBase64, forVoice } = window.Speech;
     const PLAY_RATE = 24000;
 
+    // How long a call puts up with silence, in seconds, before doing something about it.
+    const PATIENCE = Object.assign({ gathering: 90, model: 240, writing: 120, acted: 6, voice: 25 }, window.PATIENCE);
+
     // ---- Voice Bridge ------------------------------------------------------
 
     const Voice = {
@@ -47,6 +50,20 @@
             const body = data ? toBase64(new TextEncoder().encode(JSON.stringify(data))) : '';
             const r = await window.Phone.http(method, this.base() + '/acted' + path, data ? 'application/json' : '', body);
             return JSON.parse(new TextDecoder().decode(r));
+        },
+
+        /** A whole acted line. "backup" says why, if another voice had to say it. */
+        async act(text, voice, direction) {
+            const line = { voice_id: voice, text, direction };
+            const begun = await this.ask('POST', '/start', line);
+            if (!begun.job) return { pcm: this.pcm(begun.pcm), backup: begun.backup };
+            const parts = [];
+            for (;;) {
+                const part = await this.ask('GET', `/part?job=${begun.job}&n=${parts.length}`);
+                if (part.state === 'part') parts.push(this.pcm(part.pcm));
+                else if (part.state === 'end') return { pcm: join(parts) };
+                else if (part.state !== 'wait') throw new Error(part.error);
+            }
         },
 
         /** Sound arrives as base64, 16-bit at 24 kHz. */
@@ -98,6 +115,10 @@
             this.standIn = '';       // why another voice is speaking for theirs
             this.acted = this.voice.startsWith('acted:');
             this.starting = Promise.resolve();
+            this.forgetful = false;  // answering without the memory search
+            this.slow = 0;           // times an acted voice kept us waiting too long
+            this.stage = 'gathering';
+            this.stageAt = 0;
             this.spokenLately = '';
         }
 
@@ -108,6 +129,7 @@
 
         async start() {
             this.onChange(this);
+            this.watch = setInterval(() => this.checkWaiting(), 500);
             this.ringing = true;
             this.playRing();
             try {
@@ -151,18 +173,83 @@
         ask(text) {
             const tag = 'r' + nextId++;
             this.reply = {
-                tag, text: '', done: false, splitter: new Splitter(this.name),
+                tag, text: '', done: false, splitter: new Splitter(this.name, this.acted),
                 // {text, direction, from, to, state: waiting|making|playing|said, clips: {id, pcm, state: ready|queued|playing|done}[],
                 //  complete: no more clips to come}
                 pieces: [],
                 startedAt: Date.now(),
             };
+            this.enter('gathering');
             if (!this.ringing) this.set({ phase: 'thinking', caption: '' });
             window.Engine.ask('send', { tag, text, think: this.think }).catch((e) => {
                 if (this.reply?.tag !== tag) return;
                 this.reply = null;
                 this.trouble(e.message);
             });
+        }
+
+        // ---- waiting ---------------------------------------------------------
+
+        enter(stage) {
+            this.stage = stage;
+            this.stageAt = Date.now();
+        }
+
+        waited() {
+            return Math.floor((Date.now() - this.stageAt) / 1000);
+        }
+
+        /** Nothing may keep a call silent for good. */
+        checkWaiting() {
+            const r = this.reply;
+            if (!r || this.over || this.held) return;
+            const next = r.pieces.find((p) => p.state !== 'said');
+            const playing = next?.clips.some((c) => c.state === 'queued' || c.state === 'playing');
+            if (playing) {
+                this.quietSince = 0;
+                return;
+            }
+            if (next) {
+                if (this.stage !== 'voice') this.enter('voice');
+                this.quietSince ||= Date.now();
+                const quiet = (Date.now() - this.quietSince) / 1000;
+                if (next.job !== undefined && !next.backup && quiet > PATIENCE.acted) this.standInFor(r);
+                else if (quiet > PATIENCE.voice) this.giveUp('No sound came back from Voice Bridge. Check its window on your laptop.');
+                return;
+            }
+            this.quietSince = 0;
+            if (r.done || Date.now() - (this.wakingAt || 0) < 3000 || !(this.waited() > PATIENCE[this.stage])) return;
+            this.giveUp({
+                gathering: 'SillyTavern got stuck gathering memories. Is Ollama running on your laptop? If it keeps happening, close this app fully and open it again.',
+                model: 'The model hasn\'t answered. Something else may be using it on your PC.',
+                writing: 'The model has been thinking for too long without saying anything.',
+            }[this.stage]);
+        }
+
+        /** The acted voice is taking too long, so the rest of this reply goes to Kokoro. Twice, and it has the whole call. */
+        standInFor(r) {
+            this.slow++;
+            this.quietSince = Date.now();
+            this.dropJobs(r);
+            this.starting = Promise.resolve();
+            for (const p of r.pieces) {
+                if (p.complete || p.backup) continue;
+                p.backup = true;
+                if (p.state === 'making') this.speakFor(r, p);
+            }
+            this.fetchVoices(r);
+        }
+
+        giveUp(message) {
+            const r = this.reply;
+            this.dropJobs(r);
+            this.reply = null;
+            this.quietSince = 0;
+            this.ear.guarded = false;
+            window.Phone.flush();
+            window.Engine.ask('stop').catch(() => {});
+            this.trouble(message);
+            this.sendWaiting();
         }
 
         trouble(message) {
@@ -173,9 +260,16 @@
 
         /** Text and endings from SillyTavern. */
         engine(ev) {
-            if (ev.ev === 'waking') return void this.set({ waking: ev.seconds });
+            if (ev.ev === 'memories') return void (this.forgetful = !ev.ok);
+            if (ev.ev === 'waking') {          // the model is loading, which has its own time limit
+                this.enter('model');
+                this.stageAt -= ev.seconds * 1000;
+                this.wakingAt = Date.now();
+                return void this.set({ waking: ev.seconds });
+            }
             const r = this.reply;
             if (!r || ev.tag !== r.tag || this.over) return;
+            if (ev.ev === 'stage') return this.enter(ev.stage);
             if (ev.ev === 'failed') {
                 this.reply = null;
                 this.trouble(ev.error);
@@ -186,7 +280,7 @@
                 this.dropJobs(r);
                 r.pieces = [];
                 r.text = '';
-                r.splitter = new Splitter(this.name);
+                r.splitter = new Splitter(this.name, this.acted);
                 this.ear.guarded = false;
                 if (this.phase === 'speaking') this.set({ phase: 'thinking', caption: '' });
             }
@@ -214,56 +308,79 @@
             for (const p of r.pieces.filter((x) => x.state !== 'said').slice(0, 3)) {
                 if (p.state !== 'waiting') continue;
                 p.state = 'making';
-                const made = this.acted ? this.act(r, p) : Voice.say(p.text, this.voice, this.speed).then((pcm) => this.addClip(r, p, pcm));
-                made.catch((e) => {
-                    if (this.wanted(r, p)) this.set({ problem: e.message });
-                }).then(() => {
-                    p.complete = true;
-                    if (!this.wanted(r, p)) return;
-                    this.handOver(r);
-                    this.settle(p);
-                    this.fetchVoices(r);
-                    this.checkFinished(r);
-                });
+                if (this.acted && (this.slow > 1 || r.pieces.some((x) => x.backup))) p.backup = true;
+                this.speakFor(r, p);
             }
+        }
+
+        /** Gets the sound for one piece. A piece handed to the stand-in starts again here, and the first try is ignored. */
+        speakFor(r, p) {
+            const go = p.go = {};
+            const current = () => p.go === go && this.wanted(r, p);
+            const made = !this.acted ? Voice.say(p.text, this.voice, this.speed).then((pcm) => { if (current()) this.addClip(r, p, pcm); })
+                : p.backup ? this.askStandIn(r, p, current, 'Their acted voice was too slow. The Voice Bridge window on your laptop may say why.') : this.act(r, p, current);
+            made.catch((e) => {
+                if (current()) this.set({ problem: e.message });
+            }).then(() => {
+                if (!current()) return;
+                p.complete = true;
+                this.handOver(r);
+                this.settle(p);
+                this.fetchVoices(r);
+                this.checkFinished(r);
+            });
         }
 
         wanted(r, p) {
             return this.reply === r && !this.over && r.pieces.includes(p);
         }
 
+        line(p) {
+            return { voice_id: this.voice, text: p.text, direction: p.direction, speed: this.speed };
+        }
+
         /** One line from an acted voice, a phrase at a time. Kokoro says it if they can't. */
-        async act(r, p) {
-            const line = { voice_id: this.voice, text: p.text, direction: p.direction, speed: this.speed };
+        async act(r, p, current) {
+            p.job = '';
             // Lines are made in the order they are asked for, so ask in order.
-            const turn = this.starting.then(() => (this.wanted(r, p) ? Voice.ask('POST', '/start', line) : null));
+            const turn = this.starting.then(() => (current() ? Voice.ask('POST', '/start', this.line(p)) : null));
             this.starting = turn.catch(() => {});
-            let begun = await turn;
-            if (begun?.job) {
-                p.job = begun.job;
-                if (!this.wanted(r, p)) return this.dropJobs({ pieces: [p] });
-                let part = null;
-                for (let n = 0; ;) {
-                    try {
-                        part = await Voice.ask('GET', `/part?job=${p.job}&n=${n}`);
-                    } catch (e) {
-                        part = { state: 'failed', error: e.message };
-                    }
-                    if (!this.wanted(r, p)) return;
-                    if (part.state === 'part') {
-                        n++;
-                        if (this.standIn) this.set({ standIn: '' });
-                        this.addClip(r, p, Voice.pcm(part.pcm));
-                    } else if (part.state !== 'wait') {
-                        break;
-                    }
-                }
-                if (part.state === 'end' || p.clips.length) return;
-                begun = await Voice.ask('POST', '/start', { ...line, backup: true });
-                begun.backup = part.error || begun.backup;
+            const begun = await turn;
+            if (!begun) return;
+            if (!begun.job) {
+                if (current()) this.useStandIn(r, p, begun, begun.backup);
+                return;
             }
-            if (!begun || !this.wanted(r, p)) return;
-            this.set({ standIn: begun.backup });
+            p.job = begun.job;
+            if (!current()) return void Voice.ask('POST', '/stop', { jobs: [begun.job] }).catch(() => {});
+            let part = null;
+            for (let n = 0; ;) {
+                try {
+                    part = await Voice.ask('GET', `/part?job=${begun.job}&n=${n}`);
+                } catch (e) {
+                    part = { state: 'failed', error: e.message };
+                }
+                if (!current()) return;
+                if (part.state === 'part') {
+                    n++;
+                    if (this.standIn) this.set({ standIn: '' });
+                    this.addClip(r, p, Voice.pcm(part.pcm));
+                } else if (part.state !== 'wait') {
+                    break;
+                }
+            }
+            if (part.state === 'end' || p.clips.length) return;
+            await this.askStandIn(r, p, current, part.error);
+        }
+
+        async askStandIn(r, p, current, why) {
+            if (p.clips.length) return;      // they've already said some of it, so don't start it again
+            const begun = await Voice.ask('POST', '/start', { ...this.line(p), backup: true });
+            if (current()) this.useStandIn(r, p, begun, why || begun.backup);
+        }
+
+        useStandIn(r, p, begun, why) {
+            this.set({ standIn: why });
             this.addClip(r, p, Voice.pcm(begun.pcm));
         }
 
@@ -340,6 +457,11 @@
                 this.pressed?.push(pcm);
                 return;
             }
+            if (this.lesson) {
+                this.lesson.push(pcm);
+                if (this.lesson.length * 20 >= 5000) this.taught();
+                return;
+            }
             const h = this.ear.hear(pcm);
             if (h.ignoring !== this.ignoring) this.set({ ignoring: h.ignoring });
             this.level = Math.max(0, Math.min(1, (h.db + 60) / 45));
@@ -352,6 +474,24 @@
                 window.Phone.duck(false);
                 this.heard(h.finished, h.spokeMs);
             }
+        }
+
+        /** Measures how loud you are, so that everyone quieter can be ignored. */
+        teach() {
+            this.ear.reset();
+            window.Phone.duck(false);
+            if (this.phase === 'speaking') this.hold();
+            this.lesson = [];
+            this.set({ muted: false, listen: 'me', problem: 'Talk normally for five seconds…' });
+        }
+
+        taught() {
+            const level = this.ear.teach(join(this.lesson));
+            this.lesson = null;
+            this.ear.setOnlyMe(true);
+            if (level !== null) this.onTaught?.(level);
+            this.letGo();
+            this.set({ problem: level === null ? 'Didn\'t hear you. Try that again, a bit louder.' : 'Got it. Anyone clearly quieter than you is ignored now.' });
         }
 
         /** 'me' = only the closest voice, 'open' = anyone, 'hold' = only while the button is held. */
@@ -386,8 +526,9 @@
         }
 
         /** Another speaker or headset: you'll sound louder or quieter on it. */
-        setLevel(mine) {
-            this.ear.mine = this.ear.learned = mine ?? null;
+        setLevel(mine, taught) {
+            this.ear.mine = this.ear.learned = taught ?? mine ?? null;
+            this.ear.taught = taught !== undefined;
         }
 
         hold() {
@@ -503,6 +644,7 @@
             if (this.over) return;
             this.over = true;
             this.ringing = false;
+            clearInterval(this.watch);
             window.Phone.flush();
             const r = this.reply;
             const now = Date.now();

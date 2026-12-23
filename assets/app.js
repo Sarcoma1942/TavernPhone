@@ -641,11 +641,13 @@
 
     const voiceOf = (p) => Settings.get().voices[p.avatar] || Settings.get().defaultVoice;
 
-    async function sample(voice, text) {
+    async function sample(voice, text, monster) {
         let pcm;
         if (voice.startsWith('acted:')) {
-            const said = await window.Voice.act('Oh my goodness, is that really you? Haha! I can\'t believe it. Come here, tell me everything!', voice,
-                'Thrilled and laughing with delight, talking fast and high.');
+            const said = await (monster
+                ? window.Voice.act('Ha! Look what we have here. You\'ve got some nerve ringing me. Go on then, spit it out!', voice, 'Snarling with savage amusement, loud and rough.')
+                : window.Voice.act('Oh my goodness, is that really you? Haha! I can\'t believe it. Come here, tell me everything!', voice,
+                    'Thrilled and laughing with delight, talking fast and high.'));
             pcm = said.pcm;
             if (said.backup) note('That was a stand-in, not their real voice: ' + said.backup);
         } else {
@@ -665,12 +667,14 @@
             const made = list.filter((v) => v.acted);
             sheet('Voice for ' + p.name, [
                 { label: '＋ Make up a voice that can act', go: () => makeVoice(p, made.find((v) => v.voice_id === voiceOf(p))?.who) },
+                { label: '＋ Copy a voice from a sound clip', go: () => makeVoice(p, '', true) },
+                ...made.filter((v) => v.voice_id === voiceOf(p) && 'monster' in v).map((v) => ({ label: 'Monster effect: ' + MONSTER[v.monster], go: () => setMonster(v) })),
                 ...list.map((v) => ({
                     label: v.name, on: v.voice_id === voiceOf(p),
                     go() {
                         giveVoice(p, v.voice_id);
                         note(p.name + ' now sounds like ' + v.name + '.');
-                        sample(v.voice_id, 'Hi, it\'s ' + p.name + '. Is this voice alright?').catch((e) => note(e.message));
+                        sample(v.voice_id, 'Hi, it\'s ' + p.name + '. Is this voice alright?', v.monster > 0).catch((e) => note(e.message));
                     },
                 })),
                 ...(made.length ? [{ label: 'Delete a made-up voice…', go: () => deleteVoice(made) }] : []),
@@ -701,8 +705,66 @@
         })));
     }
 
+    // ---- sound clips ----------------------------------------------------------
+
+    const CLIP_RATE = 24000;
+
+    /** Any sound or video file, as one channel at the rate the voices use. */
+    async function openClip(file) {
+        if (file.size > 40e6) throw new Error('That file is very big. Choose a shorter clip.');
+        let sound;
+        try {
+            sound = await new OfflineAudioContext(1, 1, CLIP_RATE).decodeAudioData(await file.arrayBuffer());
+        } catch {
+            throw new Error('This phone can\'t read the sound in that file. An MP3, M4A or WAV should work.');
+        }
+        const all = new Float32Array(sound.length);
+        for (let c = 0; c < sound.numberOfChannels; c++) sound.getChannelData(c).forEach((x, i) => { all[i] += x / sound.numberOfChannels; });
+        const loudest = all.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
+        if (loudest < 0.005) throw new Error('That clip is silent.');
+        if (all.length < 3 * CLIP_RATE) throw new Error('That clip is too short. It needs at least 3 seconds of talking.');
+        return all.map((x) => x * 0.9 / loudest);
+    }
+
+    /** When something can first be heard, in seconds. */
+    const firstSound = (sound) => Math.max(0, sound.findIndex((x) => Math.abs(x) > 0.05) / CLIP_RATE - 0.1);
+
+    /** Ten seconds from there, which is all the copying uses, with long silences taken out. */
+    function cutClip(sound, from) {
+        const step = CLIP_RATE / 50, most = 10 * CLIP_RATE;
+        const out = new Int16Array(most);
+        let n = 0, quiet = 0;
+        for (let i = Math.round(from * CLIP_RATE); i + step <= sound.length && n + step <= most; i += step) {
+            const part = sound.subarray(i, i + step);
+            quiet = part.some((x) => Math.abs(x) > 0.02) ? 0 : quiet + 1;
+            if (quiet > 20) continue;
+            for (const x of part) out[n++] = x * 32767;
+        }
+        return out.slice(0, n);
+    }
+
+    const MONSTER = ['not at all', 'a bit', 'very', 'huge'];
+
+    /** Makes a voice they already have more or less of a monster. */
+    function setMonster(v) {
+        sheet('How much of a monster is ' + v.name + '?', MONSTER.map((label, much) => ({
+            label: label.charAt(0).toUpperCase() + label.slice(1), on: much === v.monster,
+            async go() {
+                note('Changing them…');
+                try {
+                    await window.Voice.ask('POST', '/monster', { voice_id: v.voice_id, monster: much });
+                    await voiceList();
+                    await sample(v.voice_id, '', much > 0);
+                    note('');
+                } catch (e) {
+                    note(e.message);
+                }
+            },
+        })));
+    }
+
     /** Describe a voice, listen, try again until it's right, then keep it for this character. */
-    async function makeVoice(p, who) {
+    async function makeVoice(p, who, copy = false) {
         note('Checking the voice maker…');
         let state;
         try {
@@ -711,12 +773,20 @@
             return note(/404|not found/i.test(e.message) ? 'Your laptop needs the newer Voice Bridge for this.' : voiceTrouble(e));
         }
         if (state.state !== 'ready') return note(state.message);
+        if (copy && !state.clips) return note('clips' in state ? 'Copying a clip needs ACTED_PIN=1 in settings.bat on your laptop.' : 'Close Voice Bridge on your laptop and start it again, so it can update itself for this.');
         note('');
         sheet('A voice for ' + p.name, []);
         const form = document.createElement('form');
-        form.innerHTML = `<label>What do they sound like?
+        form.innerHTML = (copy ? `<input class="file" type="file" accept="audio/*,video/*" hidden>
+            <button type="button" class="wide pick">Choose a sound clip</button>
+            <p class="soft picked">One person talking for 5 to 10 seconds, with no music. A voice you're allowed to use, please.</p>
+            <div class="bit" hidden>
+              <label>Start at <output></output><input type="range" min="0" step="0.5"></label>
+              <button type="button" class="wide plain play">Play this bit</button>
+            </div>` : '') + `<label>What do they sound like?
               <textarea rows="4" maxlength="600" placeholder="A woman in her fifties with a low, smoky voice and a soft Irish accent"></textarea></label>
             <p class="soft">Age, accent and the sound of the voice. Leave out moods, because those change from line to line.</p>
+            <label class="monster">Monster: <output></output><input type="range" min="0" max="3" step="1" value="0"></label>
             <button type="button" class="wide hear">Hear them</button>
             <div class="found" hidden>
               <label>Name for this voice <input maxlength="60" enterkeyhint="done"></label>
@@ -724,28 +794,75 @@
             </div>
             <p class="soft said" role="status"></p>`;
         const find = (q) => form.querySelector(q);
-        const box = find('textarea'), hear = find('.hear'), found = find('.found'), name = find('input'), said = find('.said');
+        const box = find('textarea'), hear = find('.hear'), found = find('.found'), name = find('.found input'), said = find('.said');
+        const monster = find('.monster input');
+        find('.monster').hidden = !('clips' in state);         // an older Voice Bridge doesn't have it
+        monster.oninput = () => { find('.monster output').textContent = MONSTER[monster.value]; };
+        monster.oninput();
+        monster.onchange = async () => {
+            if (!draft || hear.disabled) return;
+            busy(true, 'Changing them…');
+            try {
+                const got = await window.Voice.ask('POST', '/monster', { draft, monster: Number(monster.value) });
+                native.flush();
+                native.play(-1, got.pcm);
+                busy(false, '');
+            } catch (e) {
+                busy(false, e.message);
+            }
+        };
         box.value = who || '';
         name.value = p.name;
         let draft = '';
+        let clip = null;        // () => the part of the sound clip to copy
+        if (copy) {
+            box.placeholder = 'A huge male orc with a very deep, rough, growling voice and a broad cockney accent, talking loudly';
+            find('.soft:not(.picked)').textContent = 'The clip gives the sound of the voice. This gives the accent and the way they talk, so describe the person in the clip.';
+            const bit = find('.bit'), at = find('.bit input');
+            find('.pick').onclick = () => find('.file').click();
+            find('.file').onchange = async (e) => {
+                const file = e.target.files[0];
+                e.target.value = '';
+                if (!file) return;
+                clip = null;
+                bit.hidden = true;
+                find('.picked').textContent = 'Opening ' + file.name + '…';
+                try {
+                    const sound = await openClip(file);
+                    const long = sound.length / CLIP_RATE;
+                    at.max = Math.max(0, Math.floor((long - 5) * 2) / 2);
+                    at.value = Math.min(at.max, Math.floor(firstSound(sound) * 2) / 2);
+                    at.oninput = () => { find('.bit output').textContent = Number(at.value) + ' s'; hear.textContent = 'Hear them'; };
+                    at.oninput();
+                    at.parentElement.hidden = Number(at.max) === 0;
+                    clip = () => toBase64(new Uint8Array(cutClip(sound, Number(at.value)).buffer));
+                    find('.picked').textContent = file.name + ' (' + Math.round(long) + ' seconds)' + (long > 10 ? '. Up to 10 seconds of it are used.' : '');
+                    bit.hidden = false;
+                } catch (err) {
+                    find('.picked').textContent = err.message;
+                }
+            };
+            find('.play').onclick = () => { native.flush(); native.play(-1, clip()); };
+        }
         box.oninput = () => { hear.textContent = 'Hear them'; };
         const busy = (on, text) => {
-            for (const b of form.querySelectorAll('button')) b.disabled = on;
+            for (const b of form.querySelectorAll('button, .monster input')) b.disabled = on;
             said.textContent = text;
         };
         hear.onclick = async () => {
             const description = box.value.trim();
+            if (copy && !clip) return void (said.textContent = 'Choose a sound clip first.');
             if (description.length < 8) return void (said.textContent = 'Describe them first.');
-            busy(true, 'Finding someone who sounds like that…');
+            busy(true, copy ? 'Copying the voice…' : 'Finding someone who sounds like that…');
             try {
-                const got = await window.Voice.ask('POST', '/try', { who: description });
+                const got = await window.Voice.ask('POST', '/try', { who: description, clip: clip?.(), monster: Number(monster.value) });
                 if (!form.isConnected || !$('sheet').open) return;
                 draft = got.draft;
                 native.flush();
                 native.play(-1, got.pcm);
                 found.hidden = false;
                 hear.classList.add('plain');
-                hear.textContent = 'Try someone else';
+                hear.textContent = copy ? 'Try another take' : 'Try someone else';
                 busy(false, '');
             } catch (e) {
                 busy(false, e.message);

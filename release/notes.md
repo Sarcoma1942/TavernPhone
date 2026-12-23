@@ -1,1 +1,4 @@
-- When you delete a chat that memories were saved from, the app asks whether to delete those memories too, or keep them.
+- Copy a voice from a sound clip: open a character, tap the three dots, "Choose their voice", then "Copy a voice from a sound clip".
+- A Monster slider when you make a voice, for orcs, trolls and the like: deeper, with a bigger throat and a growl. Voices you already made can have it too.
+- Three ready-made orcs in the list of voices.
+- For all of this, close Voice Bridge on your laptop and start it again, so that it can update itself.

@@ -3,6 +3,7 @@ package app.tavernphone;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -21,6 +22,7 @@ import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -49,11 +51,13 @@ import java.util.concurrent.Executors;
  */
 public final class MainActivity extends Activity implements Sound.Listener {
     private static final String HOME = "https://tavernphone.invalid/";
+    private static final int PICK = 7;
     private static MainActivity current;
 
     private final ExecutorService web = Executors.newFixedThreadPool(10);
     private FrameLayout frame;
     private Page ui;
+    private ValueCallback<Uri[]> picked;     // waiting for a file to be chosen
     private Page tavern;
     private Button back;
     private Sound sound;
@@ -144,7 +148,22 @@ public final class MainActivity extends Activity implements Sound.Listener {
         ui = page();
         ui.setOverScrollMode(View.OVER_SCROLL_NEVER);
         ui.addJavascriptInterface(new Phone(), "Native");
-        ui.setWebChromeClient(new WebChromeClient());
+        ui.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> answer, FileChooserParams params) {
+                if (picked != null) picked.onReceiveValue(null);
+                picked = answer;
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                        .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"audio/*", "video/*"});
+                try {
+                    startActivityForResult(pick, PICK);
+                } catch (ActivityNotFoundException e) {
+                    picked = null;
+                    return false;
+                }
+                return true;
+            }
+        });
         ui.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -570,6 +589,14 @@ public final class MainActivity extends Activity implements Sound.Listener {
     @Override
     public void onRequestPermissionsResult(int code, String[] names, int[] results) {
         micAnswer();
+    }
+
+    /** A sound clip was chosen, or not. */
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        if (code != PICK || picked == null) return;
+        picked.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+        picked = null;
     }
 
     // ---- coming and going ------------------------------------------------------------------

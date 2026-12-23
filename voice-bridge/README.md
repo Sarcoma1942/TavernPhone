@@ -30,6 +30,10 @@ There are two kinds of voice:
 
 Then in Tavern Phone (1.6 or later), open a character, tap the three dots, **Choose their voice**, and **Make up a voice that can act**.
 
+To copy a voice, choose **Copy a voice from a sound clip** instead (Tavern Phone 1.8 or later). Pick a clip with one person talking for 5 to 10 seconds, without music, and describe how they talk. The clip gives the voice its sound; the description gives it its accent and manner. Only copy voices you have permission to use.
+
+For orcs, trolls and the like, slide **Monster** up. It makes a voice deeper, with a bigger throat and a growl. Three orcs come ready made, and are finished on your laptop the first time the acted voices load.
+
 Your voices are kept in `acted\voices`. Copy that folder somewhere if you want a backup.
 
 ## Settings

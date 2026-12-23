@@ -56,6 +56,14 @@ SAMPLE_FEELING = "Relaxed and friendly, speaking clearly at an easy pace"
 # Played after the sample, to show what they can do. The sample itself has to stay calm: every line is pinned to it.
 SHOW_OFF = "Oh my goodness, you're actually here! Haha! I can't believe it. Come here, let me look at you."
 SHOW_OFF_FEELING = "Thrilled and laughing with delight, talking fast and high"
+# Monsters get their own audition. A creature chatting about chips sounds like a narrator doing a voice.
+MONSTER_STYLE = ("This is a real monster, not a person putting on a voice. Raw, guttural and growling from deep in the chest and "
+                 "throat, snarling and spitting the words out, with grunts and heavy breaths. Never like a narrator or an actor reading. ")
+MONSTER_SAMPLE = ("Oi! You there. What are you looking at? I have been waiting all day for a proper fight, and all I get is you. "
+                  "Come on then. Let's see what you've got.")
+MONSTER_SAMPLE_FEELING = "Growling low, rough and threatening, loud and full of contempt"
+MONSTER_SHOW_OFF = "Ha ha ha! Now that is more like it! Come here, you little runt. I am going to smash you to bits!"
+MONSTER_SHOW_OFF_FEELING = "Roaring with savage glee, bellowing at the top of the lungs"
 UNDIRECTED = "With strong, genuine feeling that fits the words, lively and full of changes"
 
 
@@ -187,11 +195,11 @@ class Models:
         if getattr(tokenizer, "encoder", None) is not None:
             tokenizer.encoder = None
 
-    def speak(self, who, direction, text, seed):
+    def speak(self, who, direction, text, seed, style=STYLE):
         """Yields sound as it is made."""
         words = len(text.split())
         longest = int(FRAMES * min(45, 5 + words * 0.9))        # it can ramble on, so give it an end
-        instruct = f"{who.strip().rstrip('.')}. {STYLE}{direction.strip().rstrip('.')}."
+        instruct = f"{who.strip().rstrip('.')}. {style}{direction.strip().rstrip('.')}."
         self.torch.manual_seed(seed)
         made = self.qwen.generate_voice_design_streaming(text=text, language="English", instruct=instruct,
                                                          max_new_tokens=longest, chunk_size=6)
@@ -320,6 +328,10 @@ class Studio:
         except Exception as e:  # noqa: BLE001
             self.fail(e)
             return
+        try:
+            self.add_ready_made()
+        except (OSError, ValueError, KeyError) as e:
+            print(f"  The ready-made voices couldn't be added: {e}", flush=True)
         while True:
             task = self.queue.get()
             self.busy = time.time()
@@ -339,7 +351,7 @@ class Studio:
     def status(self):
         took = time.time() - STEP["since"]
         if self.state != "loading":
-            return {"state": self.state, "message": self.message}
+            return {"state": self.state, "message": self.message, "clips": getattr(self.models, "converter", True) is not None}
         if took > 300:
             return {"state": "loading", "message": f"Acted voices got stuck while {STEP['now']}. Restart Voice Bridge. If it happens "
                                                    "again, log.txt in the acted folder shows where."}
@@ -373,13 +385,14 @@ class Studio:
                 nonlocal first, length, before
                 if not len(sound):
                     return
-                job.add(to_pcm(self.models.pin(sound, voice["id"], before)))
+                job.add(to_pcm(creature(self.models.pin(sound, voice["id"], before), voice["monster"])))
                 before = (sound if before is None else np.concatenate([before, sound]))[-4 * RATE:]
                 self.busy = time.time()
                 first = first or time.time() - began
                 length += len(sound) / RATE
 
-            for sound in self.models.speak(voice["who"], job.direction or UNDIRECTED, job.text, voice["seed"]):
+            for sound in self.models.speak(voice["who"], job.direction or UNDIRECTED, job.text, voice["seed"],
+                                           MONSTER_STYLE if voice["monster"] else STYLE):
                 if job.stopped or time.time() - job.asked > 30:
                     return job.finish("failed", "stopped")
                 for phrase in phrases.add(sound):
@@ -431,7 +444,8 @@ class Studio:
         for f in VOICES.glob("*/voice.json"):
             with contextlib.suppress(OSError, ValueError, KeyError):
                 v = json.loads(f.read_text(encoding="utf-8"))
-                found.append({"id": f.parent.name, "name": v["name"], "who": v["who"], "seed": int(v.get("seed", 7))})
+                found.append({"id": f.parent.name, "name": v["name"], "who": v["who"], "seed": int(v.get("seed", 7)),
+                              "monster": level(v.get("monster"))})
         return sorted(found, key=lambda v: v["name"].lower())
 
     def voice(self, vid):
@@ -440,12 +454,22 @@ class Studio:
                 return v
         raise KeyError("That acted voice isn't on the laptop any more.")
 
-    def audition(self, who):
-        """Makes up a voice. Asking again with the same description gives someone else who fits it."""
+    def audition(self, who, clip="", monster=0):
+        """
+        Makes up a voice. Asking again with the same description gives someone else who fits it.
+        With a clip (base64, 16-bit mono at 24 kHz) the result is given the voice in the clip.
+        """
         self.need_ready()
         who = re.sub(r"\s+", " ", who).strip()[:600]
         if len(who) < 8:
             raise ValueError("Describe the voice first.")
+        clip = base64.b64decode(clip or "")
+        clip = clip[:len(clip) // 2 * 2]
+        if clip and not 3 * RATE * 2 <= len(clip) <= 30 * RATE * 2:
+            raise ValueError("The clip needs between 3 and 30 seconds of talking.")
+        if clip and getattr(self.models, "converter", True) is None:
+            raise ValueError("Copying a clip needs ACTED_PIN=1 in settings.bat.")
+        monster = level(monster)
         done, result = threading.Event(), {}
         draft = uuid.uuid4().hex[:8]
         seed = random.randrange(1, 2 ** 31)
@@ -453,14 +477,15 @@ class Studio:
         def make():
             try:
                 import numpy as np
-                sound = np.concatenate(list(self.models.speak(who, SAMPLE_FEELING, SAMPLE, seed)))
-                lively = np.concatenate(list(self.models.speak(who, SHOW_OFF_FEELING, SHOW_OFF, seed)))
+                sound, lively = self.perform(who, seed, monster)
                 sample = HERE / "files" / "draft.wav"
-                write_wav(sample, to_pcm(sound))
+                write_wav(sample, clip or to_pcm(sound))
                 lively = self.models.pin(lively, draft, sample=sample)
+                result["sample"] = clip or to_pcm(sound)
+                if clip:
+                    sound = self.models.pin(sound, draft, sample=sample)
                 self.models.known.pop(draft, None)
-                result["both"] = np.concatenate([lively, np.zeros(RATE // 2, dtype=np.float32), sound])
-                result["sound"] = sound
+                result["clean"] = np.concatenate([lively, np.zeros(RATE // 2, dtype=np.float32), sound])
             except Exception as e:
                 result["error"] = self.plain(e)
                 raise
@@ -468,21 +493,58 @@ class Studio:
                 done.set()
 
         self.queue.put(make)
-        if not done.wait(90) or "sound" not in result:
+        if not done.wait(90) or "clean" not in result:
             raise RuntimeError(result.get("error", "The laptop is busy. Try again in a moment."))
         while len(self.drafts) > 12:
             self.drafts.pop(next(iter(self.drafts)))
-        pcm = to_pcm(result["sound"])
-        self.drafts[draft] = (who, seed, pcm)
-        return {"draft": draft, "pcm": b64(to_pcm(result["both"]))}
+        self.drafts[draft] = {"who": who, "seed": seed, "sample": result["sample"], "clean": result["clean"], "monster": monster}
+        return {"draft": draft, "pcm": b64(to_pcm(creature(result["clean"], monster)))}
+
+    def perform(self, who, seed, monster):
+        """A calm line to hold the voice to, and a lively one to show it off."""
+        import numpy as np
+        lines = ((MONSTER_SAMPLE_FEELING, MONSTER_SAMPLE), (MONSTER_SHOW_OFF_FEELING, MONSTER_SHOW_OFF)) if monster else (
+            (SAMPLE_FEELING, SAMPLE), (SHOW_OFF_FEELING, SHOW_OFF))
+        style = MONSTER_STYLE if monster else STYLE
+        return [np.concatenate(list(self.models.speak(who, feeling, text, seed, style))) for feeling, text in lines]
+
+    def monster(self, much, draft="", vid=""):
+        """How much of a monster a voice is, from 0 to 3. A voice being made can be heard again straight away."""
+        much = level(much)
+        if draft:
+            if draft not in self.drafts:
+                raise KeyError("That voice is gone. Make another one.")
+            d = self.drafts[draft]
+            d["monster"] = much
+            return {"pcm": b64(to_pcm(creature(d["clean"], much)))}
+        self.voice(vid)
+        file = VOICES / vid / "voice.json"
+        about = json.loads(file.read_text(encoding="utf-8"))
+        file.write_text(json.dumps({**about, "monster": much}, indent=2), encoding="utf-8")
+        return {}
+
+    def add_ready_made(self):
+        """The voices that come with Voice Bridge, made here once. One you delete stays away."""
+        done = HERE / "files" / "ready-made.txt"
+        had = done.read_text(encoding="utf-8").split() if done.is_file() else []
+        for v in json.loads((HERE / "ready-made.json").read_text(encoding="utf-8")):
+            if v["id"] not in had:
+                self.queue.put(lambda v=v: self.make_ready(v, done))
+
+    def make_ready(self, v, done):
+        print(f"  Making the voice \"{v['name']}\" (only this once)...", flush=True)
+        sound, _ = self.perform(v["who"], v["seed"], v["monster"])
+        add_voice(v["id"], v["name"], v["who"], v["seed"], to_pcm(sound), v["monster"])
+        with open(done, "a", encoding="utf-8") as f:
+            f.write(v["id"] + "\n")
 
     def keep(self, draft, name):
         if draft not in self.drafts:
             raise KeyError("That voice is gone. Make another one.")
-        who, seed, pcm = self.drafts[draft]
+        d = self.drafts[draft]
         name = re.sub(r"\s+", " ", str(name)).strip()[:60] or "New voice"
         vid = (re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:30] or "voice") + "-" + draft[:4]
-        add_voice(vid, name, who, seed, pcm)
+        add_voice(vid, name, d["who"], d["seed"], d["sample"], d["monster"])
         return {"voice_id": vid}
 
     def forget(self, vid):
@@ -493,11 +555,26 @@ class Studio:
         return {}
 
 
-def add_voice(vid, name, who, seed, pcm):
+def level(much):
+    """0 = a person, up to 3 = a huge monster."""
+    try:
+        return max(0, min(3, int(much or 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def creature(sound, much):
+    if not much:
+        return sound
+    import creature as effect
+    return effect.creature(sound, much, RATE)
+
+
+def add_voice(vid, name, who, seed, pcm, monster=0):
     folder = VOICES / vid
     folder.mkdir(parents=True, exist_ok=True)
     write_wav(folder / "sample.wav", pcm)
-    (folder / "voice.json").write_text(json.dumps({"name": name, "who": who, "seed": seed}, indent=2), encoding="utf-8")
+    (folder / "voice.json").write_text(json.dumps({"name": name, "who": who, "seed": seed, "monster": monster}, indent=2), encoding="utf-8")
 
 
 def serve(studio, port=PORT):
@@ -534,7 +611,8 @@ def serve(studio, port=PORT):
                 return {
                     "/start": lambda: studio.start(d["voice"], str(d["text"])[:1500], str(d.get("direction") or "")[:300]),
                     "/stop": lambda: studio.stop(d.get("jobs") or []),
-                    "/try": lambda: studio.audition(str(d.get("who") or "")),
+                    "/try": lambda: studio.audition(str(d.get("who") or ""), str(d.get("clip") or ""), d.get("monster")),
+                    "/monster": lambda: studio.monster(d.get("monster"), str(d.get("draft") or ""), str(d.get("voice") or "")),
                     "/keep": lambda: studio.keep(d["draft"], d.get("name") or ""),
                     "/forget": lambda: studio.forget(d["voice"]),
                 }[self.path]()

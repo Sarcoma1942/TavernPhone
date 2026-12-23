@@ -127,3 +127,6 @@ dialog button.on { color: var(--amber); font-weight: 600; }
 #sheet form .said { margin: 14px 0 0; }
 #sheet form button:disabled { opacity: .5; }
 
+input[type=range] { accent-color: var(--amber); }
+#sheet form .picked { margin-top: 6px; }
+#sheet form .play { margin-bottom: 14px; }

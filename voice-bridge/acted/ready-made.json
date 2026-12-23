@@ -1,0 +1,23 @@
+[
+  {
+    "id": "orc-warboss",
+    "name": "Orc warboss",
+    "seed": 4207,
+    "monster": 2,
+    "who": "A gigantic male orc warlord with an extremely deep, booming, gravelly voice from an enormous chest, a thick throat full of phlegm, big tusks in the way of the words, and a rough working-class cockney accent"
+  },
+  {
+    "id": "orc-brawler",
+    "name": "Orc brawler",
+    "seed": 911,
+    "monster": 1,
+    "who": "A wild, brutish male orc fighter with a hoarse, ragged, shouting voice, torn up from years of screaming in battle, dim and aggressive, with a very broad cockney accent"
+  },
+  {
+    "id": "orc-old-brute",
+    "name": "Orc old brute",
+    "seed": 77310,
+    "monster": 3,
+    "who": "An ancient, monstrous male orc with a slow, rumbling, rasping voice like grinding stones, wheezing heavily between the words, cruel and cunning, with a rough East London accent"
+  }
+]

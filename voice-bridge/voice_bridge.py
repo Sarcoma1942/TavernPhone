@@ -260,7 +260,7 @@ class ActedVoices:
         return self.known
 
     def describe(self):
-        return [{"voice_id": self.PREFIX + v["id"], "name": f"{v['name']} (acted)", "acted": True, "who": v["who"],
+        return [{"voice_id": self.PREFIX + v["id"], "name": f"{v['name']} (acted)", "acted": True, "who": v["who"], "monster": v.get("monster", 0),
                  "gender": self.gender(v["who"]), "language": "en"} for v in self.voices()]
 
     @staticmethod
@@ -407,7 +407,13 @@ def build_app(device):
 
     @app.post("/v1/acted/try")
     def acted_try(body: dict = Body(...)):
-        return passed_on("/try", {"who": body.get("who") or ""}, timeout=100)
+        return passed_on("/try", {"who": body.get("who") or "", "clip": body.get("clip") or "", "monster": body.get("monster") or 0},
+                         timeout=100)
+
+    @app.post("/v1/acted/monster")
+    def acted_monster(body: dict = Body(...)):
+        return passed_on("/monster", {"monster": body.get("monster") or 0, "draft": body.get("draft") or "",
+                                      "voice": str(body.get("voice_id") or "").removeprefix(acted.PREFIX)})
 
     @app.post("/v1/acted/keep")
     def acted_keep(body: dict = Body(...)):

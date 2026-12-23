@@ -443,6 +443,7 @@
         checkFinished(r) {
             if (this.reply !== r || !r.done || r.pieces.some((p) => p.state !== 'said')) return;
             this.reply = null;
+            this.quietAt = Date.now();
             this.ear.guarded = false;
             if (this.ringing) this.pickUp();
             this.set({ phase: 'listening' });
@@ -557,7 +558,8 @@
             }
             this.transcribing--;
             if (this.over) return;
-            const mine = this.held || this.reply;
+            // The end of what they said can still come back through the microphone just after they stop.
+            const mine = this.held || this.reply || Date.now() - ms - (this.quietAt || 0) < 3500;
             if (isNoise(text, ms) || (mine && isEcho(text, this.spokenLately))) {
                 if (!this.ear.talking && !this.pressed && !this.transcribing && !this.waiting) this.letGo();
                 else this.sendWaiting();

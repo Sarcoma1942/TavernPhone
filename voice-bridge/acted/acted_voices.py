@@ -388,7 +388,7 @@ class Studio:
             if not job.parts:
                 raise RuntimeError("it came back silent")
             job.finish("end")
-            print(f"  {voice['name']} [{job.direction or 'no direction'}] first sound {first:.2f}s, "
+            print(f"  {time.strftime('%H:%M:%S')} {voice['name']} [{job.direction or 'no direction'}] first sound {first:.2f}s, "
                   f"{length:.1f}s of speech in {time.time() - began:.2f}s", flush=True)
         except Exception as e:
             job.finish("failed", self.plain(e))

@@ -437,7 +437,7 @@ def build_app(device):
         # Whisper sometimes "hears" the prompt or stock phrases in near-silence.
         if prompt and text.strip().rstrip(".") == prompt.rstrip("."):
             text = ""
-        print(f"  heard ({time.time() - t0:.2f}s): {text}")
+        print(f"  {time.strftime('%H:%M:%S')} heard ({time.time() - t0:.2f}s): {text}")
         return {"text": text, "language": info.language, "duration": round(info.duration, 2), "words": []}
 
     return app

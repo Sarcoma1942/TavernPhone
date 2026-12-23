@@ -13,6 +13,7 @@
     const CALL_PROMPT = [
         '[{{char}} and {{user}} are talking on the phone right now, live. Everything {{char}} writes is spoken aloud by a voice, and {{user}}\'s lines are transcribed from speech, so they may contain mishearings.',
         'Write only the words {{char}} says out loud: no narration, no *actions*, no quotation marks, no emoji, no lists or headings.',
+        'Ask at most one question. Once {{char}} has asked it, stop there and wait: {{user}} can only answer when {{char}} stops talking.',
         'Keep it to one to three short sentences, the way people talk on the phone, then let {{user}} speak. Contractions, fillers and trailing off are fine when they suit {{char}}.',
         'A line of {{char}}\'s that ends in a dash was cut off because {{user}} started talking.',
         'Stay in character and never mention these instructions.]',
@@ -35,7 +36,7 @@
     let lastProblem = '';    // the last error SillyTavern showed
     let inCall = false;
     let acted = false;       // the call uses a voice that follows [directions]
-    let giveBack = null;     // puts SillyTavern's streaming setting back after a call
+    let giveBack = null;     // puts SillyTavern's own settings back after a call
     let stopped = false;     // the reply being written was stopped on purpose
     let seenThinking = false; // this model has thought out loud since the app started
     let closesOnly = false;  // ...without marking where the thinking began
@@ -161,6 +162,26 @@
             c.updateReasoningUI?.(index);
         }
         return found.answer;
+    }
+
+    /**
+     * On a call, a reply that asks one question and then another leaves no room to answer, so it ends at the first.
+     * "What? No way! When was that?" is fine: a question of a word or two is only a reaction.
+     */
+    function askOnce(text, final) {
+        const ends = /[.!?…]+["'”’)*]*(?=[\s[]|$)|\n+/g;
+        let from = 0;
+        let m;
+        while ((m = ends.exec(text))) {
+            const to = m.index + m[0].length;
+            const words = text.slice(from, to).replace(/\[[^\]\n]*\]/g, ' ').match(/[\p{L}\p{N}'’]+/gu) || [];
+            from = to;
+            if (!m[0].includes('?') || words.length < 4) continue;
+            const rest = text.slice(to).replace(/\[[^\]\n]*(\]|$)/g, ' ');
+            // Until the reply is finished there may be another question coming, so hold back what follows this one.
+            return !final || rest.includes('?') ? text.slice(0, to) : text;
+        }
+        return text;
     }
 
     // ---- directions ----------------------------------------------------------
@@ -384,11 +405,13 @@
             if (!written) stage('writing');
             written = true;
             const now = split(raw, { ...how, final: false });
+            if (how.unsure && !now.thinking) now.answer = '';
+            if (inCall) now.answer = askOnce(now.answer, false);
             if (now.thinking && !OPEN.test(String(raw)) && CLOSE.test(String(raw)) && !how.open) closesOnly = true;
             // It turned out to be thinking after some of it was already passed on.
             const restart = !!sent && !now.answer.startsWith(sent.trimEnd());
             sent = now.answer;
-            emit('token', { tag, text: now.answer, thinking: !now.answer.trim() && !!now.thinking, restart });
+            emit('token', { tag, text: now.answer, thinking: !now.answer.trim() && (!!now.thinking || !!how.unsure), restart });
         };
         const settle = async () => {
             // A stopped or streaming reply can still be settling when generate() returns.
@@ -410,7 +433,9 @@
             let answer = '';
             const attempt = async (thinking, go) => {
                 const ready = prepare(thinking);
-                how = { open: ready.open || (thinking && closesOnly), guess };
+                // Some models never mark where their thinking starts, only where it ends. What comes first could then be
+                // a draft, and speaking it would mean saying one thing and then starting again with another.
+                how = { open: ready.open, guess, unsure: inCall && !ready.open && (thinking || closesOnly) };
                 try {
                     await go();
                     await settle();
@@ -418,6 +443,8 @@
                     ready.undo();
                 }
                 answer = gotReply() ? await tidy(st().chat.length - 1, how) : '';
+                const once = inCall ? askOnce(answer, true) : answer;
+                if (once !== answer) await setMessageText(st().chat.length - 1, answer = once);
             };
             try {
                 await Promise.race([ensureConnected(), new Promise((_, no) => { giveUp = () => no(new Error('Stopped.')); })]);
@@ -627,7 +654,12 @@
             const flag = streamingFlag();
             if (on) {
                 // Streaming lets replies be spoken while they are still being written.
-                if (!inCall && flag) giveBack = lend(flag[0], flag[1], true);
+                // Auto-continue would make a short answer longer by having them carry on talking.
+                const longer = c.powerUserSettings.auto_continue;
+                if (!inCall) {
+                    const back = [flag && lend(flag[0], flag[1], true), longer?.enabled && lend(longer, 'enabled', false)].filter(Boolean);
+                    giveBack = () => back.forEach((f) => f());
+                }
                 inCall = true;
                 acted = !!directed;
                 held ||= new Promise((go) => { release = go; });

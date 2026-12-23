@@ -16,5 +16,6 @@ rem 1 = always the same person. 0 = a little quicker and lighter, but the voice 
 set ACTED_PIN=1
 rem Kokoro voices that step in when acted voices can't
 set BACKUP_WOMAN=bf_emma
+set BACKUP_MAN=bm_george
 rem 1 = look for a newer Voice Bridge at each start. 0 = never
 set AUTO_UPDATE=1

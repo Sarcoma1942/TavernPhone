@@ -110,7 +110,8 @@
 
     // Whisper writes these when it is given noise.
     const NOTHING = /^(you|thank you|thanks( for watching)?|bye|\.+|\[.*\]|\(.*\))[.!]?$/i;
-    const isNoise = (text, ms) => !/[\p{L}\p{N}]/u.test(text) || (ms < 700 && NOTHING.test(text.trim()));
+    const CREDITS = /^(thanks|thank you)( so much)? for (watching|listening)|^(subtitles|captions|transcribed) by\b|^please subscribe\b/i;
+    const isNoise = (text, ms) => !/[\p{L}\p{N}]/u.test(text) || CREDITS.test(text.trim()) || (ms < 700 && NOTHING.test(text.trim()));
 
     const loudness = (pcm) => {
         let sum = 0;

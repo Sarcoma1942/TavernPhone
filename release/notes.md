@@ -1,3 +1,3 @@
-- Make up a voice for a character by describing it. It acts: your model quietly directs how each line is said. (Needs the newer Voice Bridge with acted voices set up.)
-- Calls no longer wait for ever. They say what is taking so long, answer without older memories when the memory search is slow, and use another voice if an acted one doesn't come.
-- Low mic sensitivity is now really low, and on a call "Listen to" can learn your voice so that quieter people and the TV are ignored.
+- On a call, characters ask one question and then wait for your answer.
+- The end of their own voice, picked up by the microphone, no longer counts as you talking.
+- With "Think before answering on calls" switched on, a character no longer starts a reply aloud and then begins again.

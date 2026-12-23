@@ -35,6 +35,11 @@
     const HELLO = '\n[The phone has just been answered. {{char}} speaks first, with a short, natural hello in their own style.]';
     const AFTER_CALL = '[The phone call has ended. {{char}} goes back to writing the way this chat is normally written, with its usual narration and length.]';
 
+    /** What the model is told during a call. "hello" is only for the very first words. */
+    function setCallNote(hello) {
+        st().setExtensionPrompt(CALL_KEY, CALL_PROMPT + (acted ? '\n' + DIRECTIONS : '') + (hello ? HELLO : ''), 1, 0, false, 0);
+    }
+
     let giveUp = null;       // cancels a reply that is still waiting for the model
     let running = null;      // promise of the reply being written
     let lastProblem = '';    // the last error SillyTavern showed
@@ -630,6 +635,7 @@
         async send({ tag, text, think, forget: without }) {
             await stopNow();
             forget = !!without;
+            if (inCall && text) setCallNote(false);        // you've said something, so the hello is over
             write(tag, async () => {
                 setBox(text || '');
                 await st().generate('normal');
@@ -707,7 +713,7 @@
                 ringing = !!hello;
                 acted = !!directed;
                 held ||= new Promise((go) => { release = go; });
-                c.setExtensionPrompt(CALL_KEY, CALL_PROMPT + (acted ? '\n' + DIRECTIONS : '') + (hello ? HELLO : ''), 1, 0, false, 0);
+                setCallNote(!!hello);
                 return {};
             }
             if (!inCall) return {};

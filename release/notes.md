@@ -1,3 +1,1 @@
-- Characters answer sooner on calls. Your words are worked out while you pause, a slow memory search no longer holds up every reply, and acted voices start on a shorter first phrase.
-- Better conversation: characters bring something of their own instead of checking on you, and don't get stuck in a worried or tearful mood.
-- New Memories switch on each person's page. Off means their texts and calls leave out what they remember from other chats. Nothing saved is deleted.
+- Fixed: characters could go back to their opening hello in the middle of a call.

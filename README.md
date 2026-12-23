@@ -26,12 +26,22 @@ Calls need something on your network that answers these, with an address ending 
 - `POST /v1/tts`: text to speech
 - `GET /v1/tts/voices`: the list of voices
 
+Voices whose ID starts with `acted:` follow directions, which the model writes in [brackets] before what it says. They are
+optional, and use these too:
+
+- `GET /v1/acted`: whether they are ready
+- `POST /v1/acted/start`: starts a line, given `voice_id`, `text` and `direction`. Answers with a `job`, or with the sound
+  of a stand-in voice
+- `GET /v1/acted/part?job=…&n=0`: the next bit of sound, waiting until there is one
+- `POST /v1/acted/stop`: forget lines that won't be heard
+- `POST /v1/acted/try`, `/keep` and `/forget`: make up a voice from a description, save it, delete it
+
 A small bridge in front of Whisper and Kokoro does the job. The top of `assets/call.js` shows exactly what is sent and expected.
 
 ## Good to know
 
 - Tested with SillyTavern 1.19.0.
-- No group chats yet, and older chats are opened through **Open the full SillyTavern** in Settings.
+- No group chats yet.
 - Start with a headset. On loudspeaker a character may hear themselves and stop.
 - Your addresses and any password are kept on your phone only.
 

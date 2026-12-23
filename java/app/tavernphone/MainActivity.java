@@ -51,7 +51,7 @@ public final class MainActivity extends Activity implements Sound.Listener {
     private static final String HOME = "https://tavernphone.invalid/";
     private static MainActivity current;
 
-    private final ExecutorService web = Executors.newFixedThreadPool(4);
+    private final ExecutorService web = Executors.newFixedThreadPool(10);
     private FrameLayout frame;
     private Page ui;
     private Page tavern;

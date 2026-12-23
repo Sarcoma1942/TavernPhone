@@ -1,3 +1,4 @@
-- Tapping someone now shows all your chats with them, newest first, with a button to start a new one.
-- Text or call from any chat in the list.
-- Give a chat a name from its menu.
+- Make up a voice for a character by describing it. It acts: your model quietly directs how each line is said.
+- The directions never show on screen, and are taken out of the chat when you hang up.
+- If an acted voice can't speak, an ordinary one steps in and the call carries on.
+- Needs the newer Voice Bridge with acted voices set up. Your other voices work as before.

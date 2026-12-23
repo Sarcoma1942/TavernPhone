@@ -522,22 +522,117 @@
         native.play(-1, toBase64(new Uint8Array(pcm.buffer)));
     }
 
+    const giveVoice = (p, id) => Settings.save({ voices: { ...Settings.get().voices, [p.avatar]: id } });
+
     async function chooseVoice(p) {
         note('Getting voices…');
         try {
             const list = await voiceList();
             note('');
-            sheet('Voice for ' + p.name, list.map((v) => ({
-                label: v.name, on: v.voice_id === voiceOf(p),
-                go() {
-                    Settings.save({ voices: { ...Settings.get().voices, [p.avatar]: v.voice_id } });
-                    note(p.name + ' now sounds like ' + v.name + '.');
-                    sample(v.voice_id, 'Hi, it\'s ' + p.name + '. Is this voice alright?').catch((e) => note(e.message));
-                },
-            })));
+            const made = list.filter((v) => v.acted);
+            sheet('Voice for ' + p.name, [
+                { label: '＋ Make up a voice that can act', go: () => makeVoice(p, made.find((v) => v.voice_id === voiceOf(p))?.who) },
+                ...list.map((v) => ({
+                    label: v.name, on: v.voice_id === voiceOf(p),
+                    go() {
+                        giveVoice(p, v.voice_id);
+                        note(p.name + ' now sounds like ' + v.name + '.');
+                        sample(v.voice_id, 'Hi, it\'s ' + p.name + '. Is this voice alright?').catch((e) => note(e.message));
+                    },
+                })),
+                ...(made.length ? [{ label: 'Delete a made-up voice…', go: () => deleteVoice(made) }] : []),
+            ]);
         } catch (e) {
             note(voiceTrouble(e));
         }
+    }
+
+    function deleteVoice(made) {
+        sheet('Delete which voice?', made.map((v) => ({
+            label: v.name,
+            go: () => sheet('Delete ' + v.name + ' for good?', [
+                { label: 'Delete', async go() {
+                    try {
+                        await window.Voice.ask('POST', '/forget', { voice_id: v.voice_id });
+                        const voices = Object.fromEntries(Object.entries(Settings.get().voices).filter(([, id]) => id !== v.voice_id));
+                        const s = Settings.get();
+                        Settings.save({ voices, defaultVoice: s.defaultVoice === v.voice_id ? 'af_heart' : s.defaultVoice });
+                        note(v.name + ' is gone.');
+                        await voiceList();
+                    } catch (e) {
+                        note(e.message);
+                    }
+                } },
+                { label: 'Keep it', go() {} },
+            ]),
+        })));
+    }
+
+    /** Describe a voice, listen, try again until it's right, then keep it for this character. */
+    async function makeVoice(p, who) {
+        note('Checking the voice maker…');
+        let state;
+        try {
+            state = await window.Voice.ask('GET', '');
+        } catch (e) {
+            return note(/404|not found/i.test(e.message) ? 'Your laptop needs the newer Voice Bridge for this.' : voiceTrouble(e));
+        }
+        if (state.state !== 'ready') return note(state.message);
+        note('');
+        sheet('A voice for ' + p.name, []);
+        const form = document.createElement('form');
+        form.innerHTML = `<label>What do they sound like?
+              <textarea rows="4" maxlength="600" placeholder="A woman in her fifties with a low, smoky voice and a soft Irish accent"></textarea></label>
+            <p class="soft">Age, accent and the sound of the voice. Leave out moods, because those change from line to line.</p>
+            <button type="button" class="wide hear">Hear them</button>
+            <div class="found" hidden>
+              <label>Name for this voice <input maxlength="60" enterkeyhint="done"></label>
+              <button type="submit" class="wide">Use this voice</button>
+            </div>
+            <p class="soft said" role="status"></p>`;
+        const find = (q) => form.querySelector(q);
+        const box = find('textarea'), hear = find('.hear'), found = find('.found'), name = find('input'), said = find('.said');
+        box.value = who || '';
+        name.value = p.name;
+        let draft = '';
+        box.oninput = () => { hear.textContent = 'Hear them'; };
+        const busy = (on, text) => {
+            for (const b of form.querySelectorAll('button')) b.disabled = on;
+            said.textContent = text;
+        };
+        hear.onclick = async () => {
+            const description = box.value.trim();
+            if (description.length < 8) return void (said.textContent = 'Describe them first.');
+            busy(true, 'Finding someone who sounds like that…');
+            try {
+                const got = await window.Voice.ask('POST', '/try', { who: description });
+                if (!form.isConnected || !$('sheet').open) return;
+                draft = got.draft;
+                native.flush();
+                native.play(-1, got.pcm);
+                found.hidden = false;
+                hear.classList.add('plain');
+                hear.textContent = 'Try someone else';
+                busy(false, '');
+            } catch (e) {
+                busy(false, e.message);
+            }
+        };
+        form.onsubmit = async (e) => {
+            e.preventDefault();
+            if (!draft || hear.disabled) return;
+            busy(true, 'Saving…');
+            try {
+                const kept = await window.Voice.ask('POST', '/keep', { draft, name: name.value.trim() || p.name });
+                giveVoice(p, kept.voice_id);
+                await voiceList().catch(() => {});
+                if (form.isConnected) $('sheet').close();
+                note(p.name + ' has their new voice. Give them a ring!');
+            } catch (err) {
+                busy(false, err.message);
+            }
+        };
+        $('sheetItems').append(form);
     }
 
     const voiceTrouble = (e) => (Settings.get().voice
@@ -640,7 +735,7 @@
         $('callState').textContent = c.muted && c.phase !== 'speaking' && !c.ringing ? time + '  Muted' : (time ? time + '  ' : '') + state;
         $('callMine').textContent = c.mine ? 'You: ' + c.mine : '';
         $('callCaption').textContent = c.caption;
-        $('callProblem').textContent = c.problem || (c.ignoring && c.phase === 'listening' ? 'Ignoring a quieter voice. Speak up if that\'s you.' : '');
+        $('callProblem').textContent = c.problem || (c.standIn ? 'Another voice is standing in: ' + c.standIn.charAt(0).toLowerCase() + c.standIn.slice(1) : '') || (c.ignoring && c.phase === 'listening' ? 'Ignoring a quieter voice. Speak up if that\'s you.' : '');
         $('listenName').textContent = { me: 'Only me', open: 'Everyone', hold: 'Hold' }[c.listen];
         $('holdTalk').hidden = c.listen !== 'hold';
         $('holdTalk').classList.toggle('on', !!c.pressed);

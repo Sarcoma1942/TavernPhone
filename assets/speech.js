@@ -18,20 +18,25 @@
         return t.replace(/\s+/g, ' ').replace(/\s+([,.!?;:…])/g, '$1').trim();
     }
 
+    // A direction for an acted voice, such as [teasing, trying not to laugh]. Never read out.
+    const DIRECTION = /\[([^\]\n]{1,200})\](?!\()/g;
+    const withoutDirections = (t) => String(t || '').replace(DIRECTION, ' ').replace(/[ \t]{2,}/g, ' ').replace(/^[ \t]+/gm, '').trim();
+
     const SHORT = /(?:^|\s)(?:mr|mrs|ms|dr|st|sr|jr|vs|etc|prof|no|e\.g|i\.e)\.$/i;
 
     /**
      * Cuts a growing reply into pieces to speak. Each piece remembers where it ends in the written
-     * text, so an interrupted reply can be cut at what was really said.
+     * text, so an interrupted reply can be cut at what was really said, and the direction it is spoken with.
      */
     class Splitter {
         constructor(name) {
             this.name = name;
             this.at = 0;      // how far into the written text has been handed out
             this.count = 0;
+            this.direction = '';
         }
 
-        /** @returns {{text: string, from: number, to: number}[]} */
+        /** @returns {{text: string, direction: string, from: number, to: number}[]} */
         take(full, final) {
             const out = [];
             const opened = /<(think|thinking|reasoning)>/i.exec(full);
@@ -47,7 +52,13 @@
             for (;;) {
                 const end = this.nextEnd(full, final);
                 if (end <= this.at) break;
-                const piece = { text: forVoice(full.slice(this.at, end), this.name), from: this.at, to: end };
+                const written = full.slice(this.at, end);
+                const found = [...written.matchAll(DIRECTION)];
+                // One before the first word is for these words. A later one is for what comes next.
+                const ahead = found.filter((d) => !/[\p{L}\p{N}]/u.test(forVoice(written.slice(0, d.index), this.name)));
+                if (ahead.length) this.direction = ahead.map((d) => d[1].trim()).join(', ');
+                const piece = { text: forVoice(written, this.name), direction: this.direction, from: this.at, to: end };
+                if (found.length > ahead.length) this.direction = found[found.length - 1][1].trim();
                 this.at = end;
                 if (/[\p{L}\p{N}]/u.test(piece.text)) {
                     out.push(piece);
@@ -61,20 +72,24 @@
             const rest = full.slice(this.at);
             if (!rest.trim()) return this.at;
             const least = this.count === 0 ? 2 : 20;
-            const ends = /[.!?…]+["'”’)*]*(?=\s)|\n+/g;
+            const ends = /[.!?…]+["'”’)*]*(?=[\s[])|\n+/g;
             let m;
             while ((m = ends.exec(rest))) {
                 const upTo = rest.slice(0, m.index + m[0].length);
                 if ((upTo.match(/\*/g) || []).length % 2) continue;          // inside an *action*
+                if (/\[[^\]\n]{0,120}$/.test(upTo)) continue;                 // inside a [direction]
                 if (SHORT.test(upTo)) continue;                                // "Dr." isn't an ending
-                if (upTo.trim().length < least) continue;                      // join tiny bits together
+                const length = withoutDirections(upTo).length;
+                const turning = length > 1 && /^\s*\[/.test(rest.slice(upTo.length));    // the next bit is said differently
+                if (length < least && !turning) continue;                      // join tiny bits together
                 return this.at + upTo.length;
             }
             if (final) return full.length;
             // A long opening sentence: start speaking at a comma rather than waiting for the end.
-            if (this.count === 0 && rest.length > 90 && !rest.includes('*')) {
+            const start = rest.lastIndexOf(']') + 1;
+            if (this.count === 0 && rest.length - start > 90 && !rest.includes('*') && !rest.slice(start).includes('[')) {
                 const comma = rest.slice(0, rest.length - 1).lastIndexOf(', ');
-                if (comma > 35) return this.at + comma + 1;
+                if (comma - start > 35) return this.at + comma + 1;
             }
             return this.at;
         }
@@ -246,5 +261,5 @@
         return bytes;
     }
 
-    root.Speech = { RATE, forVoice, Splitter, isEcho, isNoise, Ear, join, wav, toBase64, fromBase64 };
+    root.Speech = { RATE, forVoice, withoutDirections, Splitter, isEcho, isNoise, Ear, join, wav, toBase64, fromBase64 };
 })(typeof window === 'undefined' ? globalThis : window);

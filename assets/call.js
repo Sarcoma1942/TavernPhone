@@ -40,6 +40,20 @@
             for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
             return pcm;
         },
+
+        // Acted voices: each line comes with a direction, and arrives a phrase at a time.
+
+        async ask(method, path, data) {
+            const body = data ? toBase64(new TextEncoder().encode(JSON.stringify(data))) : '';
+            const r = await window.Phone.http(method, this.base() + '/acted' + path, data ? 'application/json' : '', body);
+            return JSON.parse(new TextDecoder().decode(r));
+        },
+
+        /** Sound arrives as base64, 16-bit at 24 kHz. */
+        pcm(b64) {
+            const bytes = fromBase64(b64);
+            return new Int16Array(bytes.buffer, 0, bytes.length >> 1);
+        },
     };
 
     function ringTone() {
@@ -81,6 +95,9 @@
             this.held = false;       // speech paused because the user may be interrupting
             this.waking = 0;         // seconds spent waiting for the model to load
             this.problem = '';
+            this.standIn = '';       // why another voice is speaking for theirs
+            this.acted = this.voice.startsWith('acted:');
+            this.starting = Promise.resolve();
             this.spokenLately = '';
         }
 
@@ -97,7 +114,7 @@
                 await Voice.voices();
                 await window.Engine.ask('connect');
                 if (this.over) return;       // hung up while waiting
-                await window.Engine.ask('call', { on: true, hello: this.hello });
+                await window.Engine.ask('call', { on: true, hello: this.hello, acted: this.acted });
             } catch (e) {
                 this.fail(e);
                 return;
@@ -135,7 +152,9 @@
             const tag = 'r' + nextId++;
             this.reply = {
                 tag, text: '', done: false, splitter: new Splitter(this.name),
-                pieces: [],       // {id, text, from, to, state: waiting|ready|queued|playing|said}
+                // {text, direction, from, to, state: waiting|making|playing|said, clips: {id, pcm, state: ready|queued|playing|done}[],
+                //  complete: no more clips to come}
+                pieces: [],
                 startedAt: Date.now(),
             };
             if (!this.ringing) this.set({ phase: 'thinking', caption: '' });
@@ -164,6 +183,7 @@
             }
             if (ev.restart) {        // what we had was the model thinking, not the character talking
                 window.Phone.flush();
+                this.dropJobs(r);
                 r.pieces = [];
                 r.text = '';
                 r.splitter = new Splitter(this.name);
@@ -183,8 +203,7 @@
             }
             r.text = ev.text;
             for (const p of r.splitter.take(ev.text, r.done)) {
-                const piece = { id: nextId++, state: 'waiting', ...p };
-                r.pieces.push(piece);
+                r.pieces.push({ state: 'waiting', clips: [], complete: false, ...p });
             }
             this.fetchVoices(r);
             this.checkFinished(r);
@@ -195,29 +214,85 @@
             for (const p of r.pieces.filter((x) => x.state !== 'said').slice(0, 3)) {
                 if (p.state !== 'waiting') continue;
                 p.state = 'making';
-                Voice.say(p.text, this.voice, this.speed).then((pcm) => {
-                    p.pcm = pcm;
-                    p.state = 'ready';
-                }, (e) => {
-                    p.state = 'said';
-                    this.set({ problem: e.message });
+                const made = this.acted ? this.act(r, p) : Voice.say(p.text, this.voice, this.speed).then((pcm) => this.addClip(r, p, pcm));
+                made.catch((e) => {
+                    if (this.wanted(r, p)) this.set({ problem: e.message });
                 }).then(() => {
-                    if (this.reply !== r || this.over || !r.pieces.includes(p)) return;
+                    p.complete = true;
+                    if (!this.wanted(r, p)) return;
                     this.handOver(r);
+                    this.settle(p);
                     this.fetchVoices(r);
                     this.checkFinished(r);
                 });
             }
         }
 
+        wanted(r, p) {
+            return this.reply === r && !this.over && r.pieces.includes(p);
+        }
+
+        /** One line from an acted voice, a phrase at a time. Kokoro says it if they can't. */
+        async act(r, p) {
+            const line = { voice_id: this.voice, text: p.text, direction: p.direction, speed: this.speed };
+            // Lines are made in the order they are asked for, so ask in order.
+            const turn = this.starting.then(() => (this.wanted(r, p) ? Voice.ask('POST', '/start', line) : null));
+            this.starting = turn.catch(() => {});
+            let begun = await turn;
+            if (begun?.job) {
+                p.job = begun.job;
+                if (!this.wanted(r, p)) return this.dropJobs({ pieces: [p] });
+                let part = null;
+                for (let n = 0; ;) {
+                    try {
+                        part = await Voice.ask('GET', `/part?job=${p.job}&n=${n}`);
+                    } catch (e) {
+                        part = { state: 'failed', error: e.message };
+                    }
+                    if (!this.wanted(r, p)) return;
+                    if (part.state === 'part') {
+                        n++;
+                        if (this.standIn) this.set({ standIn: '' });
+                        this.addClip(r, p, Voice.pcm(part.pcm));
+                    } else if (part.state !== 'wait') {
+                        break;
+                    }
+                }
+                if (part.state === 'end' || p.clips.length) return;
+                begun = await Voice.ask('POST', '/start', { ...line, backup: true });
+                begun.backup = part.error || begun.backup;
+            }
+            if (!begun || !this.wanted(r, p)) return;
+            this.set({ standIn: begun.backup });
+            this.addClip(r, p, Voice.pcm(begun.pcm));
+        }
+
+        /** Tells the laptop not to bother with lines nobody will hear. */
+        dropJobs(r) {
+            const jobs = r.pieces.filter((p) => p.job && !p.complete).map((p) => p.job);
+            if (jobs.length) Voice.ask('POST', '/stop', { jobs }).catch(() => {});
+        }
+
+        addClip(r, p, pcm) {
+            p.clips.push({ id: nextId++, pcm, state: 'ready' });
+            if (this.wanted(r, p)) this.handOver(r);
+        }
+
+        /** Gives the phone everything that can be played without skipping ahead. */
         handOver(r) {
             for (const p of r.pieces) {
-                if (p.state === 'waiting' || p.state === 'making') return;
-                if (p.state !== 'ready') continue;
-                this.pickUp();
-                p.state = 'queued';
-                window.Phone.play(p.id, toBase64(new Uint8Array(p.pcm.buffer)));
+                for (const clip of p.clips) {
+                    if (clip.state !== 'ready') continue;
+                    this.pickUp();
+                    clip.state = 'queued';
+                    window.Phone.play(clip.id, toBase64(new Uint8Array(clip.pcm.buffer, 0, clip.pcm.length * 2)));
+                }
+                if (!p.complete) return;
             }
+        }
+
+        settle(p) {
+            if (p.complete && p.clips.every((c) => c.state === 'done')) p.state = 'said';
         }
 
         /** Playback news from the phone. */
@@ -228,17 +303,21 @@
                 return;
             }
             const r = this.reply;
-            const p = r?.pieces.find((x) => x.id === ev.id);
+            const p = r?.pieces.find((x) => x.clips.some((c) => c.id === ev.id));
             if (!p) return;
+            const clip = p.clips.find((c) => c.id === ev.id);
             if (ev.ev === 'playstart') {
+                clip.state = 'playing';
+                clip.began = Date.now();
+                if (p.state === 'playing') return;      // carrying on with the same words
                 p.state = 'playing';
-                p.began = Date.now();
                 this.ear.guarded = true;
                 this.spokenLately = (this.spokenLately + ' ' + p.text).slice(-600);
                 this.set({ phase: 'speaking', caption: p.text, problem: '' });
                 if (this.ear.talking || this.pressed) this.hold();   // you were already talking when the answer arrived
             } else {
-                p.state = 'said';
+                clip.state = 'done';
+                this.settle(p);
                 this.fetchVoices(r);
                 this.checkFinished(r);
             }
@@ -321,7 +400,7 @@
         letGo() {
             if (!this.held) return;
             this.held = false;
-            const playing = this.reply?.pieces.find((p) => p.state === 'playing');
+            const playing = this.reply?.pieces.flatMap((p) => p.clips).find((c) => c.state === 'playing');
             if (playing) playing.began += Date.now() - this.heldAt;
             window.Phone.resume();
             this.set({ phase: this.reply ? 'speaking' : 'listening' });
@@ -375,6 +454,7 @@
         async interrupt() {
             const r = this.reply;
             const now = this.held ? this.heldAt : Date.now();
+            this.dropJobs(r);
             this.reply = null;
             this.held = false;
             this.ear.guarded = false;
@@ -391,10 +471,15 @@
                 if (p.state === 'said') {
                     keep = r.text.slice(0, p.to);
                 } else if (p.state === 'playing') {
-                    const length = (p.pcm.length / PLAY_RATE) * 1000;
-                    const share = Math.min(1, Math.max(0, (now - p.began) / length));
+                    const lasts = (c) => (c.pcm.length / PLAY_RATE) * 1000;
+                    const gone = (c) => (c.state === 'done' ? lasts(c) : c.state === 'playing' ? Math.min(lasts(c), Math.max(0, now - c.began)) : 0);
+                    const add = (f) => p.clips.reduce((n, c) => n + f(c), 0);
+                    // While the end is still being made, guess how long it will be.
+                    const length = p.complete ? add(lasts) : Math.max(add(lasts) + 300, p.text.length * 70);
+                    const share = add(gone) / length;
                     if (share > 0.92) return r.text.slice(0, p.to).trim();
-                    const upTo = written.slice(0, Math.floor(written.length * share)).replace(/\S*$/, '').trimEnd();
+                    const start = /^\s*(?:\[[^\]\n]*\]\s*)*/.exec(written)[0].length;       // directions take no time
+                    const upTo = written.slice(0, start + Math.floor((written.length - start) * share)).replace(/\S*$/, '').replace(/\[[^\]\n]*$/, '').trimEnd();
                     if (/[\p{L}\p{N}]/u.test(forVoice(upTo))) return r.text.slice(0, p.from) + upTo.replace(/[,;:.\s-]+$/, '') + '—';
                     break;
                 } else {
@@ -421,6 +506,7 @@
             window.Phone.flush();
             const r = this.reply;
             const now = Date.now();
+            if (r) this.dropJobs(r);
             this.reply = null;
             this.onEnd(problem || '');
             try {

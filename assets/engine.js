@@ -17,6 +17,11 @@
         'A line of {{char}}\'s that ends in a dash was cut off because {{user}} started talking.',
         'Stay in character and never mention these instructions.]',
     ].join('\n');
+    // For voices that can act. Added to the note above.
+    const DIRECTIONS = [
+        '[{{char}}\'s voice is an actor who can be directed. Begin every reply with a direction in square brackets: two to ten plain words on how {{char}} feels and sounds, such as [teasing, trying not to laugh] or [frightened, whispering].',
+        'When the feeling changes partway, put a new direction in front of the next sentence. Directions describe only the voice, never what {{char}} does, and nobody hears them.]',
+    ].join('\n');
     const HELLO = '\n[The phone has just been answered. {{char}} speaks first, with a short greeting that fits where things stand between them.]';
     const AFTER_CALL = '[The phone call has ended. {{char}} goes back to writing the way this chat is normally written, with its usual narration and length.]';
 
@@ -24,6 +29,7 @@
     let running = null;      // promise of the reply being written
     let lastProblem = '';    // the last error SillyTavern showed
     let inCall = false;
+    let acted = false;       // the call uses a voice that follows [directions]
     let giveBack = null;     // puts SillyTavern's streaming setting back after a call
     let stopped = false;     // the reply being written was stopped on purpose
     let seenThinking = false; // this model has thought out loud since the app started
@@ -150,6 +156,36 @@
             c.updateReasoningUI?.(index);
         }
         return found.answer;
+    }
+
+    // ---- directions ----------------------------------------------------------
+    // They stay in the messages during a call, because the model keeps writing what it sees itself write.
+    // Afterwards they are taken out, so the chat reads normally.
+
+    const DIRECTED = 'tavern_phone_directed';
+    const plain = (t) => String(t).replace(/\[[^\]\n]{1,200}\](?!\()/g, ' ').replace(/[ \t]{2,}/g, ' ').replace(/^[ \t]+/gm, '').trim();
+
+    async function markDirected(index) {
+        const m = st().chat[index];
+        if (!inCall || !acted || plain(m.mes) === String(m.mes).trim()) return;
+        m.extra = Object.assign(m.extra || {}, { [DIRECTED]: true });
+        await st().saveChat();
+    }
+
+    async function clearDirections() {
+        const c = st();
+        let changed = false;
+        c.chat.forEach((m, i) => {
+            if (!m.extra?.[DIRECTED]) return;
+            delete m.extra[DIRECTED];
+            m.mes = plain(m.mes) || m.mes;
+            if (Array.isArray(m.swipes) && m.swipe_id !== undefined) m.swipes[m.swipe_id] = m.mes;
+            const swipe = m.swipe_info?.[m.swipe_id];
+            if (swipe?.extra) delete swipe.extra[DIRECTED];
+            c.updateMessageBlock(i, m);
+            changed = true;
+        });
+        if (changed) await c.saveChat();
     }
 
     // ---- helpers ----------------------------------------------------------
@@ -359,6 +395,7 @@
                 await st().deleteLastMessage();
                 await st().saveChat();
             }
+            else if (got) await markDirected(st().chat.length - 1);
             const wasStopped = stopped;
             running = null;
             giveUp = null;
@@ -464,6 +501,7 @@
                 if (!chats.some((x) => x.file === file)) throw new Error('That chat isn\'t in SillyTavern any more.');
                 await st().openCharacterChat(file);
             }
+            if (!inCall) await clearDirections();      // left behind if the phone died during a call
             return readChat();
         },
 
@@ -533,14 +571,15 @@
             return readChat();
         },
 
-        async call({ on, hello }) {
+        async call({ on, hello, acted: directed }) {
             const c = st();
             const flag = streamingFlag();
             if (on) {
                 // Streaming lets replies be spoken while they are still being written.
                 if (!inCall && flag) giveBack = lend(flag[0], flag[1], true);
                 inCall = true;
-                c.setExtensionPrompt(CALL_KEY, CALL_PROMPT + (hello ? HELLO : ''), 1, 0, false, 0);
+                acted = !!directed;
+                c.setExtensionPrompt(CALL_KEY, CALL_PROMPT + (acted ? '\n' + DIRECTIONS : '') + (hello ? HELLO : ''), 1, 0, false, 0);
                 return {};
             }
             if (!inCall) return {};
@@ -548,6 +587,7 @@
             await stopNow();
             giveBack?.();
             giveBack = null;
+            await clearDirections();
             // For one reply, remind the model that the call is over so it drops the phone style.
             c.setExtensionPrompt(CALL_KEY, AFTER_CALL, 1, 0, false, 0);
             const clear = () => {

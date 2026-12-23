@@ -26,7 +26,7 @@ final class Net {
         try {
             c = (HttpURLConnection) new URL(address).openConnection();
             c.setConnectTimeout(8000);
-            c.setReadTimeout(60000);
+            c.setReadTimeout(120000);
             c.setRequestMethod(method);
             if (body != null && body.length > 0) {
                 c.setDoOutput(true);

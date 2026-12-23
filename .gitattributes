@@ -1,0 +1,2 @@
+# Voice Bridge checks each file's fingerprint when it updates, so these must never be altered on the way
+voice-bridge/** -text

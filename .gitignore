@@ -2,3 +2,13 @@ build/
 *.jks
 *.keystore
 password*
+__pycache__/
+voice-bridge/settings.bat
+voice-bridge/make_room.json
+voice-bridge/venv/
+voice-bridge/previous/
+voice-bridge/incoming/
+voice-bridge/acted/files/
+voice-bridge/acted/voices/
+voice-bridge/acted/log.txt
+voice-bridge/acted/test/

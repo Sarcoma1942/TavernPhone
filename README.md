@@ -36,7 +36,10 @@ optional, and use these too:
 - `POST /v1/acted/stop`: forget lines that won't be heard
 - `POST /v1/acted/try`, `/keep` and `/forget`: make up a voice from a description, save it, delete it
 
-A small bridge in front of Whisper and Kokoro does the job. The top of `assets/call.js` shows exactly what is sent and expected.
+The `voice-bridge` folder here is one for Windows, using Whisper, Kokoro and Qwen3-TTS. Press **Code**, then **Download ZIP**,
+and follow [its guide](voice-bridge/README.md). It keeps itself up to date.
+
+To write your own, the top of `assets/call.js` shows exactly what is sent and expected.
 
 ## Good to know
 
@@ -53,4 +56,6 @@ Pushing that to `main` publishes the release. The signing key is not in this rep
 
 - `assets/engine.js` runs inside the SillyTavern page and does what the phone screen asks.
 - `assets/app.js`, `call.js`, `speech.js`, `update.js` are the phone screen.
+- `voice-bridge/` runs on a PC. After changing it, run `python voice-bridge-version.py "What changed"` and push to `main`;
+  that is all it takes to release it.
 - `java/` is the Android side: the two pages, microphone, speaker, keeping calls alive, installing updates.

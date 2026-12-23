@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+httpx
+python-multipart
+faster-whisper
+nvidia-cublas-cu12
+nvidia-cudnn-cu12==9.*

@@ -16,9 +16,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(sed -n 's/.*versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml)
-          if gh release view "v$version" > /dev/null 2>&1; then
-            echo "Version $version is already published"
-            exit 0
-          fi
-          gh release create "v$version" "release/TavernPhone-$version.apk" --target "$GITHUB_SHA" \
-            --title "Tavern Phone $version" --notes-file release/notes.md
+          publish() {   # tag, apk, title, notes, anything else for gh
+            if [ ! -f "$2" ]; then echo "No $2, so nothing to publish"; return; fi
+            if gh release view "$1" > /dev/null 2>&1; then echo "$1 is already published"; return; fi
+            gh release create "$1" "$2" --target "$GITHUB_SHA" --title "$3" --notes-file "$4" "${@:5}"
+          }
+          # The normal app must stay the "latest" release: that is where its copies look for updates.
+          publish "orc-and-maya-v$version" "release/OrcAndMaya-$version.apk" "Orc & Maya $version" editions/orc-and-maya/notes.md --latest=false
+          publish "v$version" "release/TavernPhone-$version.apk" "Tavern Phone $version" release/notes.md --latest

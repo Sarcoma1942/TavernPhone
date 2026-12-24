@@ -8,6 +8,9 @@ hidden page and puts a simple phone screen on top, so there's nothing to install
 
 **[Download the newest version](../../releases/latest)** (Android 8 or later)
 
+There is also **[Orc & Maya](../../releases?q=orc-and-maya)**, the same app with only those two characters in it. It installs beside the
+normal one.
+
 ## Setting up
 
 1. Install the APK. Android asks you to allow installing from outside the Play Store.
@@ -53,6 +56,9 @@ To write your own, the top of `assets/call.js` shows exactly what is sent and ex
 `build.sh` makes the APK without the Android SDK; the comments at the top say what it needs. Raise `versionCode` and
 `versionName` in `AndroidManifest.xml`, put the signed APK in `release/`, and describe the changes in `release/notes.md`.
 Pushing that to `main` publishes the release. The signing key is not in this repository.
+
+`./build.sh orc-and-maya` makes the smaller app described in `editions/orc-and-maya/`. Put its APK in `release/` too, with the
+same version number. It has its own package name and its own releases, so neither app is offered the other as an update.
 
 - `assets/engine.js` runs inside the SillyTavern page and does what the phone screen asks.
 - `assets/app.js`, `call.js`, `speech.js`, `update.js` are the phone screen.

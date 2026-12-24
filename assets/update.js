@@ -15,11 +15,16 @@
     }
 
     async function newest() {
-        const data = await window.Phone.http('GET', `https://api.github.com/repos/${about.repo}/releases/latest`, '', '');
-        const release = JSON.parse(new TextDecoder().decode(data));
-        const version = /^v(\d+(?:\.\d+)*)$/.exec(release.tag_name)?.[1];
-        const apk = release.assets?.find((a) => a.name.endsWith('.apk'));
-        return version && apk && newer(version, about.version) ? { version, url: apk.browser_download_url } : null;
+        // "Latest" is always the normal app. An edition looks through the list for its own.
+        const tag = window.EDITION?.tag || 'v';
+        const data = await window.Phone.http('GET', `https://api.github.com/repos/${about.repo}/releases${window.EDITION ? '?per_page=100' : '/latest'}`, '', '');
+        let best = null;
+        for (const release of [JSON.parse(new TextDecoder().decode(data))].flat()) {
+            const version = release.tag_name.startsWith(tag) && /^\d+(?:\.\d+)*$/.exec(release.tag_name.slice(tag.length))?.[0];
+            const apk = release.assets?.find((a) => a.name.endsWith('.apk'));
+            if (version && apk && newer(version, best?.version || about.version)) best = { version, url: apk.browser_download_url };
+        }
+        return best;
     }
 
     function offer(found) {

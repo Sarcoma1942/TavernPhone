@@ -4,12 +4,13 @@
     const { toBase64, fromBase64, Ear, isNoise } = window.Speech;
     const $ = (id) => document.getElementById(id);
     const native = window.Native;
+    const edition = window.EDITION;    // set in an app that only has some of the characters
 
     // ---- settings -------------------------------------------------------------
 
     const DEFAULTS = {
         tavern: '', voice: '', user: '', pass: '', defaultVoice: 'af_heart', speed: 1,
-        sensitivity: 60, pauseMs: 700, hello: true, thinkCalls: false, thinkTexts: true, listen: 'me', heard: {}, taught: {}, voices: {}, voiceList: [], forget: {}, leaveOut: {},
+        sensitivity: 60, pauseMs: 700, hello: true, thinkCalls: false, thinkTexts: true, listen: 'me', heard: {}, taught: {}, voices: {}, voiceList: [], forget: {}, leaveOut: {}, cast: {},
     };
     const Settings = window.Settings = {
         value: Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('settings') || '{}')),
@@ -133,6 +134,7 @@
                 clearTimeout(slowTimer);
                 Engine.ready = true;
                 linkNote('');
+                if (edition) native.showTavern(false);   // it was only open for signing in
                 loadPeople(false);
                 if (person && screen === 'chat') openChat(person, chatFile);
                 if (person && screen === 'chats') loadChats();
@@ -197,12 +199,45 @@
 
     async function loadPeople(refresh) {
         try {
-            people = (await Engine.ask('characters', { refresh })).characters;
+            people = onlyCast((await Engine.ask('characters', { refresh })).characters);
             people.sort((a, b) => (b.fav - a.fav) || (b.last - a.last) || a.name.localeCompare(b.name));
             drawPeople();
         } catch (e) {
             if (Engine.ready) linkNote(e.message, true, 'Try again', () => loadPeople(true));
         }
+    }
+
+    /** In an edition, only its own people. Someone it can't be sure of by name is asked about once. */
+    function onlyCast(all) {
+        if (!edition) return all;
+        const cast = { ...Settings.get().cast };
+        const found = [];
+        const missing = [];
+        for (const who of edition.people) {
+            const named = all.filter((p) => who.is.test(p.name.trim()));
+            const p = all.find((x) => x.avatar === cast[who.id]) || (named.length === 1 && named[0]);
+            if (p) {
+                cast[who.id] = p.avatar;
+                found.push(p);
+            } else missing.push(who);
+        }
+        Settings.save({ cast });
+        const who = missing[0];
+        if (who && all.length) linkNote('Which character is ' + who.called + '?', false, 'Choose', () => chooseCast(who, all.filter((p) => !found.includes(p))));
+        else linkNote('');
+        return found;
+    }
+
+    function chooseCast(who, from) {
+        const likely = (p) => who.like.test(p.name);
+        const sorted = [...from].sort((a, b) => (likely(b) - likely(a)) || a.name.localeCompare(b.name));
+        sheet('Which one is ' + who.called + '?', sorted.map((p) => ({
+            label: p.name,
+            go: () => sheet(`Is ${p.name} ${who.called}? The app remembers this.`, [
+                { label: 'Yes', go() { Settings.save({ cast: { ...Settings.get().cast, [who.id]: p.avatar } }); loadPeople(false); } },
+                { label: 'No, go back', go: () => chooseCast(who, from) },
+            ]),
+        })));
     }
 
     function drawPeople() {
@@ -233,7 +268,7 @@
             watcher.observe(img);
             return li;
         }));
-        if (Engine.ready && !people.length) linkNote('SillyTavern doesn\'t have any characters yet.');
+        if (Engine.ready && !people.length && !$('link').textContent) linkNote('SillyTavern doesn\'t have any characters yet.');
     }
     $('find').oninput = drawPeople;
 
@@ -593,7 +628,7 @@
             { label: 'Name this chat', go: () => nameChat(p) },
             { label: 'Start a new chat', go: () => newChat(p) },
             { label: 'Delete this chat', go: () => deleteChat(p, chatFile, chatTitle(p, chatFile, [])) },
-            { label: 'Open in the full SillyTavern', go: () => native.showTavern(true) },
+            ...(edition ? [] : [{ label: 'Open in the full SillyTavern', go: () => native.showTavern(true) }]),
         ]);
     };
 
@@ -1223,6 +1258,10 @@
         },
     };
 
+    if (edition) {
+        document.title = document.querySelector('#people h1').textContent = edition.name;
+        $('showTavern').hidden = true;
+    }
     show('people');
     connect();
     window.Update.look();

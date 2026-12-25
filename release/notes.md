@@ -1,2 +1,3 @@
-- Voices that copy a whole performance, snarls and all, are ready before the call is answered. The phone rings a few seconds longer while your laptop gets them ready.
-- Needs Voice Bridge 8 or later. Close Voice Bridge on your laptop and start it again, so that it can update itself.
+- In a text chat, tap "Speak last message" to hear it in their own voice. Tap again to stop.
+- Switch on "Speak every message" and they say each new message as they write it, until you switch it off.
+- Both need Voice Bridge running on your laptop, as calls do. Actions between *stars* aren't read out.

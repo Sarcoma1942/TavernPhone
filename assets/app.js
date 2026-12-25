@@ -10,7 +10,7 @@
 
     const DEFAULTS = {
         tavern: '', voice: '', user: '', pass: '', defaultVoice: 'af_heart', speed: 1,
-        sensitivity: 60, pauseMs: 700, hello: true, thinkCalls: false, thinkTexts: true, listen: 'me', heard: {}, taught: {}, voices: {}, voiceList: [], forget: {}, leaveOut: {}, cast: {},
+        sensitivity: 60, pauseMs: 700, hello: true, thinkCalls: false, thinkTexts: true, listen: 'me', heard: {}, taught: {}, voices: {}, voiceList: [], forget: {}, leaveOut: {}, cast: {}, sayAll: false,
     };
     const Settings = window.Settings = {
         value: Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('settings') || '{}')),
@@ -283,6 +283,7 @@
     }
 
     function openChats(p) {
+        stopReading();
         if (person !== p) $('chatList').replaceChildren();
         person = p;
         $('chatsName').textContent = p.name;
@@ -342,6 +343,7 @@
             if (person !== p || screen !== 'chat') return;
             drawChat(c);
             note('');
+            if (Settings.get().sayAll) sayLast(false);     // their opening words
         } catch (e) {
             if (person === p) note(e.message);
         }
@@ -473,6 +475,7 @@
 
     /** Shows *actions* in italics. Everything is added as text, never as HTML. */
     function fill(el, text) {
+        el.written = text;
         el.replaceChildren(...text.trim().split(/(\*[^*\n]+\*)/).filter(Boolean).map((part) => {
             if (!/^\*[^*\n]+\*$/.test(part)) return document.createTextNode(part.replace(/\*\*/g, ''));
             const em = document.createElement('em');
@@ -505,7 +508,9 @@
 
     function enterChat(p, empty) {
         person = p;
+        stopReading();
         setWriting(null);
+        getVoiceReady();
         $('chatName').textContent = p.name;
         face($('chatFace'), p.avatar);
         if (empty) {
@@ -542,6 +547,8 @@
         const w = { sent, tag: 't' + requestId++, el: bubble('', false) };
         w.el.classList.add('busy');
         setWriting(w);
+        stopReading();
+        if (Settings.get().sayAll) read(w.tag);
         toEnd();
         setTimeout(() => { if (writing === w && !w.got && $('chatNote').hidden) note('Waking up the model. The first reply can take a minute.'); }, 8000);
         Engine.ask(op, { ...args, tag: w.tag, think: Settings.get().thinkTexts, forget: leftOut(person) }).catch((e) => chatSays({ ev: 'failed', tag: w.tag, unsent: true, error: e.message }));
@@ -564,6 +571,7 @@
         if (m.ev === 'failed') {
             w.el.remove();
             setWriting(null);
+            if (reader?.tag === w.tag) stopReading();
             note(m.error);
             if (m.unsent && w.sent) {      // it never reached the chat, so hand the words back
                 w.sent.el.remove();
@@ -574,6 +582,7 @@
         if (!w.got) { w.got = true; note(''); }
         if (!m.thinking !== !w.thinking) { w.thinking = m.thinking; note(m.thinking ? 'Thinking…' : ''); }
         fill(w.el, m.text);
+        if (reader?.tag === w.tag) reader.feed(m.text, m.ev === 'done', m.restart);
         if (m.ev === 'done') {
             w.el.classList.remove('busy');
             setWriting(null);
@@ -591,7 +600,10 @@
 
     $('composer').onsubmit = (e) => {
         e.preventDefault();
-        if (writing) return void Engine.ask('stop').catch(() => {});
+        if (writing) {
+            stopReading();
+            return void Engine.ask('stop').catch(() => {});
+        }
         const text = $('box').value.trim();
         if (!text || !Engine.ready) return sendMessage(text);
         $('box').value = '';
@@ -663,6 +675,77 @@
         box.focus();
     }
 
+    // ---- messages out loud ------------------------------------------------------------------
+
+    let reader = null;
+
+    function drawReading() {
+        $('sayLast').classList.toggle('on', !!reader);
+        $('sayLast').querySelector('span').textContent = !reader ? 'Speak last message' : reader.talking ? 'Stop speaking' : 'Getting ready…';
+    }
+
+    function stopReading() {
+        reader?.stop();
+        reader = null;
+        drawReading();
+    }
+
+    /** Starts speaking for the person whose chat is open. With a tag, it follows that reply as it is written. */
+    function read(tag, asked) {
+        const p = person;
+        stopReading();
+        const mine = new window.Reader({
+            name: p.name, voice: voiceOf(p), speed: Settings.get().speed, tag,
+            onChange: drawReading,
+            onStandIn: (why) => note('Another voice is standing in: ' + why),
+            onEnd: (problem, spoke) => {
+                if (reader !== mine) return;
+                reader = null;
+                drawReading();
+                if (problem) note(voiceTrouble(new Error(problem)));
+                else if (!spoke && asked) note('There\'s nothing to say out loud in that message.');
+            },
+        });
+        reader = mine;
+        drawReading();
+    }
+
+    function sayLast(asked) {
+        if (writing) {
+            read(writing.tag, asked);
+            return reader.feed(writing.el.written, false);
+        }
+        const last = [...document.querySelectorAll('.msg:not(.me)')].pop();
+        if (!last) return void (asked && note('They haven\'t said anything yet.'));
+        read('', asked);
+        reader.feed(last.written, true);
+    }
+
+    /** Some voices need a different model on the laptop's graphics card, so start swapping before there's something to say. */
+    function getVoiceReady() {
+        const s = Settings.get();
+        if (s.sayAll && s.voice && voiceOf(person).startsWith('acted:')) window.Voice.prepare(voiceOf(person));
+    }
+
+    $('sayLast').onclick = () => {
+        if (reader) return stopReading();
+        if (!Settings.get().voice) return note(voiceTrouble());
+        note('');
+        sayLast(true);
+    };
+    $('sayAll').checked = Settings.get().sayAll;
+    $('sayAll').onchange = () => {
+        const on = $('sayAll').checked;
+        if (on && !Settings.get().voice) {
+            $('sayAll').checked = false;
+            return note(voiceTrouble());
+        }
+        Settings.save({ sayAll: on });
+        if (!on) stopReading();
+        else if (writing) sayLast(false);
+        else getVoiceReady();
+    };
+
     // ---- voices ----------------------------------------------------------------------------
 
     async function voiceList() {
@@ -677,6 +760,7 @@
     const voiceOf = (p) => Settings.get().voices[p.avatar] || Settings.get().defaultVoice;
 
     async function sample(voice, text, monster) {
+        stopReading();
         let pcm;
         if (voice.startsWith('acted:')) {
             const said = await (monster
@@ -695,6 +779,7 @@
     const giveVoice = (p, id) => Settings.save({ voices: { ...Settings.get().voices, [p.avatar]: id } });
 
     async function chooseVoice(p) {
+        stopReading();
         note('Getting voices…');
         try {
             const list = await voiceList();
@@ -945,6 +1030,7 @@
 
     $('talk').onclick = () => {
         if (talking) { stopTalking(); note(''); return; }
+        stopReading();
         withMic(() => {
             const s = Settings.get();
             talking = new Ear({ sensitivity: s.sensitivity, pauseMs: Math.max(1100, s.pauseMs) });
@@ -978,6 +1064,7 @@
         if ((screen !== 'chat' || person !== p) && !await openChat(p, file)) return;
         if (person !== p || !Engine.ready) return;
         stopTalking();
+        stopReading();
         withMic(() => {
             if (call) return;
             if (writing) setWriting(null);
@@ -1225,7 +1312,7 @@
                     if (call) call.fail(new Error(m.text));
                     else { stopTalking(); note(m.text); }
                     return;
-                case 'playstart': case 'playend': return call?.audio(m);
+                case 'playstart': case 'playend': return call ? call.audio(m) : reader?.audio(m);
                 case 'routes': return drawRoute(m);
                 case 'micused':
                     $('callMic').textContent = !m.phone ? 'Microphone: ' + m.name

@@ -55,6 +55,10 @@
   </header>
   <div id="messages"></div>
   <p id="chatNote" class="note" role="status" hidden></p>
+  <div id="aloud">
+    <button id="sayLast"><svg><use href="#i-speaker"/></svg><span>Speak last message</span></button>
+    <label>Speak every message <input id="sayAll" type="checkbox" role="switch"></label>
+  </div>
   <form id="composer">
     <textarea id="box" rows="1" placeholder="Message" enterkeyhint="send"></textarea>
     <button type="button" id="talk" class="icon" aria-label="Speak a message"><svg><use href="#i-mic"/></svg></button>
@@ -126,6 +130,7 @@
 <script src="edition.js"></script>
 <script src="speech.js"></script>
 <script src="call.js"></script>
+<script src="reader.js"></script>
 <script src="update.js"></script>
 <script src="app.js"></script>
 </body>

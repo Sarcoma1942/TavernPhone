@@ -37,6 +37,16 @@
             this.at = 0;      // how far into the written text has been handed out
             this.count = 0;
             this.direction = '';
+            this.last = null;
+        }
+
+        /** The finished text can be tidied up by SillyTavern, so find our place in it again. */
+        moved(before, now) {
+            const given = before.slice(0, this.at);
+            if (!given || now.startsWith(given)) return;
+            const tail = this.last ? before.slice(this.last.from, this.last.to).trim() : '';
+            const at = tail ? now.lastIndexOf(tail) : -1;
+            this.at = at >= 0 ? at + tail.length : Math.min(this.at, now.length);
         }
 
         /** @returns {{text: string, direction: string, from: number, to: number}[]} */
@@ -65,6 +75,7 @@
                 this.at = end;
                 if (/[\p{L}\p{N}]/u.test(piece.text)) {
                     out.push(piece);
+                    this.last = piece;
                     this.count++;
                 }
             }

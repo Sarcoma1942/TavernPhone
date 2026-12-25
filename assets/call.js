@@ -58,16 +58,27 @@
             await Promise.race([this.ask('POST', '/prepare', { voice_id: voice }).catch(() => {}), tooLong]);
         },
 
-        /** A whole acted line. "backup" says why, if another voice had to say it. */
-        async act(text, voice, direction) {
+        /**
+         * A whole acted line. "backup" says why, if another voice had to say it. onPart gets each phrase as it comes,
+         * and the rest is given up once going() says no.
+         */
+        async act(text, voice, direction, { onPart, going = () => true } = {}) {
             const line = { voice_id: voice, text, direction };
             const begun = await this.ask('POST', '/start', line);
             if (!begun.job) return { pcm: this.pcm(begun.pcm), backup: begun.backup };
             const parts = [];
             for (;;) {
                 const part = await this.ask('GET', `/part?job=${begun.job}&n=${parts.length}`);
-                if (part.state === 'part') parts.push(this.pcm(part.pcm));
-                else if (part.state === 'end') return { pcm: join(parts) };
+                if (part.state === 'part') {
+                    parts.push(this.pcm(part.pcm));
+                    onPart?.(parts[parts.length - 1]);
+                }
+                if (!going()) {
+                    this.ask('POST', '/stop', { jobs: [begun.job] }).catch(() => {});
+                    return { pcm: join(parts) };
+                }
+                if (part.state === 'part') continue;
+                if (part.state === 'end') return { pcm: join(parts) };
                 else if (part.state !== 'wait') throw new Error(part.error);
             }
         },
@@ -296,14 +307,7 @@
                 if (this.phase === 'speaking') this.set({ phase: 'thinking', caption: '' });
             }
             if (ev.ev === 'done') {
-                // The finished text can be tidied up by SillyTavern, so find our place in it again.
-                const given = r.text.slice(0, r.splitter.at);
-                if (given && !ev.text.startsWith(given)) {
-                    const last = r.pieces[r.pieces.length - 1];
-                    const tail = last ? r.text.slice(last.from, last.to).trim() : '';
-                    const at = tail ? ev.text.lastIndexOf(tail) : -1;
-                    r.splitter.at = at >= 0 ? at + tail.length : Math.min(r.splitter.at, ev.text.length);
-                }
+                r.splitter.moved(r.text, ev.text);
                 r.done = true;
             }
             r.text = ev.text;

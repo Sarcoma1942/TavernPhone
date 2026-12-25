@@ -1,7 +1,7 @@
 # Tavern Phone
 
 An Android app for texting and calling your [SillyTavern](https://github.com/SillyTavern/SillyTavern) characters. Pick
-someone, then type, speak a message, or ring them up. On a call you just talk, and if you talk over them they stop.
+someone, then type, speak a message, or ring them up. In a text chat they can say their messages out loud too. On a call you just talk, and if you talk over them they stop.
 
 Your characters, lorebooks, personas, model settings and chats stay in SillyTavern. The app loads your SillyTavern in a
 hidden page and puts a simple phone screen on top, so there's nothing to install in SillyTavern itself.
@@ -61,7 +61,7 @@ Pushing that to `main` publishes the release. The signing key is not in this rep
 same version number. It has its own package name and its own releases, so neither app is offered the other as an update.
 
 - `assets/engine.js` runs inside the SillyTavern page and does what the phone screen asks.
-- `assets/app.js`, `call.js`, `speech.js`, `update.js` are the phone screen.
+- `assets/app.js`, `call.js`, `reader.js`, `speech.js`, `update.js` are the phone screen.
 - `voice-bridge/` runs on a PC. After changing it, run `python voice-bridge-version.py "What changed"` and push to `main`;
   that is all it takes to release it.
 - `java/` is the Android side: the two pages, microphone, speaker, keeping calls alive, installing updates.

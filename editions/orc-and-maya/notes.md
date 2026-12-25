@@ -1,6 +1,5 @@
-Tavern Phone with only two people in it: the Orc and Maya. Everything else works as in the normal app, including calls and updates.
+- In a text chat, tap "Speak last message" to hear it in their own voice. Tap again to stop.
+- Switch on "Speak every message" and they say each new message as they write it, until you switch it off.
+- Both need Voice Bridge running on your laptop, as calls do. Actions between *stars* aren't read out.
 
-- It installs beside the normal Tavern Phone as its own app, "Orc & Maya", with a green icon.
-- It has its own settings, so add your SillyTavern and Voice Bridge addresses, and choose their voices, once.
-- If it can't tell from the names who the Orc or Maya is, it asks the first time and then remembers.
-- The full SillyTavern can't be opened from it, except to sign in.
+New here? This is Tavern Phone with only two people in it, the Orc and Maya. It installs beside the normal app, with its own settings: add your SillyTavern and Voice Bridge addresses, and choose their voices, once.
